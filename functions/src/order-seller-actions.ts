@@ -36,6 +36,12 @@ import { stripUndefined } from "./wallet-entries";
 export type SellerActionPolicy = "panel" | "api";
 export type SellerActor =
   | { kind: "user"; uid: string; role: "admin" | "seller" | "seller_logistics"; sellerId?: string }
+  /**
+   * Lider logistico que confirma los pedidos de ciertas tiendas (`drivers/{id}.confirmsSellerIds`, lo
+   * pone el admin). Hoy, el que atiende DANDA. Actua como la tienda sobre pedidos AUN SIN LIDER, y solo
+   * de esas tiendas: el adaptador lee la lista del documento del lider, nunca del cliente.
+   */
+  | { kind: "user"; uid: string; role: "driver"; driverId: string; confirmsSellerIds: readonly string[] }
   | { kind: "api"; sellerId: string; keyLast4: string };
 
 export type DeliveryField = "customerName" | "customerPhone" | "addressRaw" | "deliveryNotes" | "cityId";
@@ -179,6 +185,7 @@ export function isApiEditable(order: { status?: string; driverId?: string | null
 /** Paso 4. El admin ve cualquier tienda; tienda y key solo la suya (sin claim de tienda = ninguna). */
 function belongsToActor(actor: SellerActor, order: Record<string, unknown>): boolean {
   if (actor.kind === "user" && actor.role === "admin") return true;
+  if (actor.kind === "user" && actor.role === "driver") return actor.confirmsSellerIds.includes(String(order.sellerId ?? ""));
   return String(order.sellerId ?? "") === actor.sellerId;
 }
 
@@ -221,6 +228,7 @@ function orderLabel(order: Record<string, unknown> & { id: string }): string {
 function actorLabel(actor: SellerActor): string {
   if (actor.kind === "api") return "API de la tienda";
   if (actor.role === "admin") return "admin";
+  if (actor.role === "driver") return "lider logistico";
   return actor.role === "seller_logistics" ? "logistico tienda" : "vendedor";
 }
 
@@ -571,6 +579,10 @@ export function planCancel(i: PlanInput<CancelInput>): SellerActionRejection | S
     if ((CLOSED_STATUSES as readonly string[]).includes(status)) return panelPrecondition("Closed orders cannot be cancelled.");
     if (actor.kind === "user" && actor.role !== "admin" && PANEL_SELLER_COLLECTED_STATUSES.has(status)) {
       return panelPrecondition("This order was already collected. Only an admin can cancel it.");
+    }
+    // El lider que confirma solo anula lo que aun esta en su bandeja: sin lider asignado y sin recoger.
+    if (actor.kind === "user" && actor.role === "driver" && !isApiEditable(order as { status?: string; driverId?: string | null })) {
+      return panelPrecondition("This order already has a leader. Only an admin or the store can cancel it.");
     }
     if (input.fieldProblems && input.fieldProblems.length > 0) return fieldRejection(input.fieldProblems);
   } else {

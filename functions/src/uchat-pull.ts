@@ -2,6 +2,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { z } from "zod";
+import { planMessageConfirmation, resolveConfirmMode, UCHAT_CONFIRM_MODES, type UchatConfirmMode } from "./message-confirmation";
 
 const FETCH_CONCURRENCY = 8;
 const MAX_IMPORTED_PER_RUN = 500;
@@ -101,7 +102,10 @@ const setStoreUchatConfigSchema = z.object({
   // Token de integracion de Dropi (header dropi-integration-key). Solo aplica a
   // tiendas LucidBot: permite consultar/ajustar sus ordenes en Dropi.
   dropiApiToken: z.string().optional(),
-  enabled: z.boolean().optional()
+  enabled: z.boolean().optional(),
+  // Que hace el bot al ver "confirmado": liberar el pedido (release) o solo marcarlo para que lo confirme
+  // una persona (mark). Solo el admin lo cambia: es como opera Kentro, no una preferencia de la tienda.
+  confirmMode: z.enum(UCHAT_CONFIRM_MODES).optional()
 });
 
 /**
@@ -342,6 +346,36 @@ function buildSyncPatch(info: any, profile: PlatformProfile) {
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
+/**
+ * Modo `mark` (ver `message-confirmation.ts`): el pedido se queda en `imported` y solo recibe la marca
+ * "cliente confirmo por mensaje". Transaccion por lo mismo que la confirmacion: si alguien lo confirmo o
+ * anulo entre la lectura del pull y esta escritura, no se toca.
+ */
+async function markOrderConfirmedByMessage(orderId: string, now: string, info: any, profile: PlatformProfile) {
+  const db = getFirestore();
+  const orderRef = db.collection("orders").doc(orderId);
+  return db.runTransaction(async (transaction) => {
+    const snap = await transaction.get(orderRef);
+    if (!snap.exists) return false;
+    const current = snap.data() ?? {};
+    const patch = planMessageConfirmation(current, "uchat_pull", buildSyncPatch(info, profile), now);
+    if (!patch) return false;
+    transaction.set(orderRef, patch, { merge: true });
+    const auditId = `audit-${Date.now()}-${orderId}-msg`;
+    transaction.set(db.collection("auditEvents").doc(auditId), {
+      id: auditId,
+      actorId: "uchat-pull",
+      actorRole: "system",
+      action: "order.message_confirmed",
+      entity: "order",
+      entityId: snap.id,
+      summary: `Pedido ${current.trackingCode ?? current.shopifyOrderId ?? snap.id}: el cliente confirmo por mensaje (sigue pendiente de confirmar en Kentro)`,
+      createdAt: now
+    });
+    return true;
+  });
+}
+
 async function confirmOrderIfPending(orderId: string, now: string, info: any, profile: PlatformProfile) {
   const db = getFirestore();
   const orderRef = db.collection("orders").doc(orderId);
@@ -387,6 +421,9 @@ export const setStoreUchatConfig = onCall(async (request) => {
   if (role === "seller" && input.sellerId !== sellerClaim) {
     throw new HttpsError("permission-denied", "Sellers can only set their own ChatBy config.");
   }
+  if (role !== "admin" && input.confirmMode !== undefined) {
+    throw new HttpsError("permission-denied", "Only admins can change the confirmation mode.");
+  }
 
   const db = getFirestore();
   const sellerSnap = await db.collection("sellers").doc(input.sellerId).get();
@@ -427,17 +464,20 @@ export const setStoreUchatConfig = onCall(async (request) => {
     uchatConfigured: configured,
     uchatPlatform: platform,
     uchatDropiConfigured: dropiConfigured,
+    // Ausente = conservar el guardado; sin ninguno guardado, `release` (lo de siempre).
+    uchatConfirmMode: input.confirmMode ?? resolveConfirmMode(existing.data()?.uchatConfirmMode),
     createdAt: existing.exists ? existing.data()?.createdAt ?? now : now,
     updatedAt: now
   }, { merge: true });
 
-  return { ok: true, configured, enabled, platform, dropiConfigured };
+  return { ok: true, configured, enabled, platform, dropiConfigured, confirmMode: input.confirmMode ?? resolveConfirmMode(existing.data()?.uchatConfirmMode) };
 });
 
 /**
  * Cada 2 h: por cada tienda con token habilitado (segun su plataforma
- * ChatBy/Chateapro), revisa sus pedidos en 'imported' y pasa a 'ready_to_assign'
- * (sincronizando direccion) los que esten marcados como Verificado o Confirmado.
+ * ChatBy/Chateapro), revisa sus pedidos en 'imported' y, de los marcados como Verificado o
+ * Confirmado: en modo `release` los pasa a 'ready_to_assign' (sincronizando direccion); en modo
+ * `mark` solo les deja la marca "cliente confirmo por mensaje" (ver message-confirmation.ts).
  */
 export const pullUchatConfirmations = onSchedule(
   { schedule: "every 2 hours", timeoutSeconds: 300, memory: "256MiB" },
@@ -446,19 +486,31 @@ export const pullUchatConfirmations = onSchedule(
     const secretsSnap = await db.collection("storeUchatSecrets").where("enabled", "==", true).get();
     if (secretsSnap.empty) return;
 
-    const secretsBySeller = new Map<string, { token: string; baseUrl: string; profile: PlatformProfile }>();
+    const secretsBySeller = new Map<string, { token: string; baseUrl: string; profile: PlatformProfile; mode: UchatConfirmMode }>();
     for (const doc of secretsSnap.docs) {
       const data = doc.data() ?? {};
       const token = String(data.apiToken ?? "").trim();
       if (!token) continue;
       const profile = resolveProfile(data.platform);
-      secretsBySeller.set(doc.id, { token, baseUrl: String(data.baseUrl ?? profile.baseUrl) || profile.baseUrl, profile });
+      secretsBySeller.set(doc.id, { token, baseUrl: String(data.baseUrl ?? profile.baseUrl) || profile.baseUrl, profile, mode: "release" });
     }
     if (secretsBySeller.size === 0) return;
 
-    // Un solo query (single-field) trae todos los pendientes de todas las tiendas.
-    const importedSnap = await db.collection("orders").where("status", "==", "imported").limit(MAX_IMPORTED_PER_RUN).get();
-    const pending = importedSnap.docs.filter((doc) => secretsBySeller.has(String(doc.data().sellerId ?? "")));
+    // El modo vive en storeWebhookConfigs (lo lee tambien el webhook y la UI del admin).
+    const configSnaps = await db.getAll(...[...secretsBySeller.keys()].map((sellerId) => db.collection("storeWebhookConfigs").doc(sellerId)));
+    for (const snap of configSnaps) {
+      const secret = secretsBySeller.get(snap.id);
+      if (secret) secret.mode = resolveConfirmMode(snap.data()?.uchatConfirmMode);
+    }
+
+    // Una consulta por tienda (igualdad en dos campos: no pide indice compuesto). Antes era una sola
+    // sobre `status` con tope global, y en modo `mark` los pedidos se quedan en `imported`: crecerian y
+    // acapararian el tope, dejando sin revisar a las otras tiendas. Los ya marcados no se vuelven a consultar.
+    const pendingBySeller = await Promise.all([...secretsBySeller.keys()].map(async (sellerId) => {
+      const snap = await db.collection("orders").where("sellerId", "==", sellerId).where("status", "==", "imported").limit(MAX_IMPORTED_PER_RUN).get();
+      return snap.docs.filter((doc) => !doc.data().messageConfirmedAt);
+    }));
+    const pending = pendingBySeller.flat();
 
     const now = new Date().toISOString();
     const confirmedBySeller = new Map<string, number>();
@@ -492,7 +544,9 @@ export const pullUchatConfirmations = onSchedule(
         }
 
         if (!isConfirmedSubscriber(info, secret.profile)) return;
-        const didConfirm = await confirmOrderIfPending(doc.id, now, info, secret.profile);
+        const didConfirm = secret.mode === "mark"
+          ? await markOrderConfirmedByMessage(doc.id, now, info, secret.profile)
+          : await confirmOrderIfPending(doc.id, now, info, secret.profile);
         if (didConfirm) confirmedBySeller.set(sellerId, (confirmedBySeller.get(sellerId) ?? 0) + 1);
       }));
     }

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { getFirestore } from "firebase-admin/firestore";
 import { onRequest } from "firebase-functions/v2/https";
 import { z } from "zod";
+import { planMessageConfirmation, resolveConfirmMode } from "./message-confirmation";
 
 const maxPayloadBytes = 250_000;
 
@@ -232,12 +233,38 @@ export const uchatConfirmWebhook = onRequest(async (request, response) => {
     if (String(current.sellerId ?? "") !== sellerId) {
       return { matched: false as const, reason: "seller_mismatch" as const };
     }
+    if (resolveConfirmMode(config.uchatConfirmMode) === "mark") {
+      // Tienda en modo `mark` (message-confirmation.ts): no se libera, solo se marca. Sin datos del chat:
+      // este webhook no trae la direccion del cliente.
+      const patch = planMessageConfirmation(current, "uchat", null, now);
+      if (patch) {
+        transaction.set(orderRef, patch, { merge: true });
+        transaction.set(db.collection("auditEvents").doc(`audit-${sampleRef.id}`), {
+          id: `audit-${sampleRef.id}`,
+          actorId: "uchat-confirm-webhook",
+          actorRole: "system",
+          action: "order.message_confirmed",
+          entity: "order",
+          entityId: snap.id,
+          summary: `Pedido ${current.trackingCode ?? current.shopifyOrderId ?? snap.id}: el cliente confirmo por mensaje (sigue pendiente de confirmar en Kentro)`,
+          createdAt: now
+        });
+      }
+      return {
+        matched: true as const,
+        transitioned: false as const,
+        alreadyConfirmed: current.status !== "imported",
+        marked: Boolean(patch),
+        order: { id: snap.id, ...current, ...(patch ?? {}) }
+      };
+    }
     if (current.status !== "imported") {
       // Idempotente: ya confirmado o mas avanzado.
       return {
         matched: true as const,
         transitioned: false as const,
         alreadyConfirmed: true as const,
+        marked: false,
         order: { id: snap.id, ...current }
       };
     }
@@ -255,7 +282,7 @@ export const uchatConfirmWebhook = onRequest(async (request, response) => {
       summary: `Pedido ${current.trackingCode ?? current.shopifyOrderId ?? snap.id} confirmado por UChat/ChatBy`,
       createdAt: now
     });
-    return { matched: true as const, transitioned: true as const, alreadyConfirmed: false as const, order: { id: snap.id, ...updated } };
+    return { matched: true as const, transitioned: true as const, alreadyConfirmed: false as const, marked: false, order: { id: snap.id, ...updated } };
   });
 
   if (!result.matched) {
@@ -268,7 +295,7 @@ export const uchatConfirmWebhook = onRequest(async (request, response) => {
   const status = String(order.status ?? "");
   await Promise.all([
     sampleRef.set({
-      status: result.transitioned ? "confirmed" : "already_confirmed",
+      status: result.transitioned ? "confirmed" : result.marked ? "message_confirmed" : "already_confirmed",
       orderId: order.id,
       trackingCode: order.trackingCode ?? null,
       updatedAt: new Date().toISOString()
@@ -281,6 +308,7 @@ export const uchatConfirmWebhook = onRequest(async (request, response) => {
     matched: true,
     transitioned: result.transitioned,
     alreadyConfirmed: result.alreadyConfirmed,
+    messageConfirmed: result.marked,
     status,
     statusLabel: STATUS_LABEL[status] ?? status,
     orderId: order.id,

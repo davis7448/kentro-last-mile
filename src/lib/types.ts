@@ -198,6 +198,8 @@ export type StoreWebhookConfig = {
   uchatConfirmEnabled?: boolean;
   uchatConfigured?: boolean;
   uchatPlatform?: "chatby" | "chateapro" | "lucidbot";
+  /** Que hace el bot al ver "confirmado": `release` libera (lo de siempre), `mark` solo marca. Solo admin. */
+  uchatConfirmMode?: "release" | "mark";
   uchatDropiConfigured?: boolean;
   lastUchatPullAt?: string;
   lastUchatPullConfirmed?: number;
@@ -229,7 +231,15 @@ export type ShopifySyncIssue = {
   resolvedAt?: string;
   orderId?: string;
 };
-export type Driver = { id: string; name: string; phone: string; active: boolean; paysInCash?: boolean };
+export type Driver = {
+  id: string;
+  name: string;
+  phone: string;
+  active: boolean;
+  paysInCash?: boolean;
+  /** Tiendas cuyos pedidos confirma este lider desde su bandeja "Confirmar" (hoy, DANDA). Solo lo escribe el admin. */
+  confirmsSellerIds?: string[];
+};
 export type Messenger = {
   id: string;
   leaderDriverId: string;
@@ -297,6 +307,13 @@ export type Order = {
   /** Como se confirmo el pedido: a mano desde la app o automaticamente por el bot de
    *  ChatBy. Las rutas de UChat ya lo escribian en Firestore sin declararlo aqui. */
   confirmedVia?: "manual" | "uchat" | "uchat_pull";
+  /** El cliente dijo "si" al bot, en una tienda donde eso no libera el pedido (modo `mark`): sigue
+   *  `imported` hasta que lo confirme una persona. Ver functions/src/message-confirmation.ts. */
+  messageConfirmedAt?: string;
+  messageConfirmedVia?: "uchat_pull" | "uchat";
+  /** Direccion / nombre que el cliente dio en el chat, solo si difieren de los del pedido. Sugerencia, no se aplica sola. */
+  messageConfirmedAddress?: string;
+  messageConfirmedName?: string;
   trackingCode?: string;
   shopifyOrderId: string;
   sellerId: string;

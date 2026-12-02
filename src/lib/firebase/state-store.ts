@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   doc,
   documentId,
@@ -433,6 +435,16 @@ export async function saveFirestorePaysInCash(
   const client = getFirebaseClient();
   if (!client) return;
   await setDoc(doc(client.db, collectionName, id), { paysInCash }, { merge: true });
+}
+
+/**
+ * El admin asigna (o quita) a un lider logistico una tienda cuyos pedidos confirma. arrayUnion/arrayRemove y
+ * no la lista entera: dos cambios seguidos desde pantallas viejas no se pisan.
+ */
+export async function saveFirestoreDriverConfirmsSeller(driverId: string, sellerId: string, confirms: boolean): Promise<void> {
+  const client = getFirebaseClient();
+  if (!client) return;
+  await setDoc(doc(client.db, "drivers", driverId), { confirmsSellerIds: confirms ? arrayUnion(sellerId) : arrayRemove(sellerId) }, { merge: true });
 }
 
 /** Registra el saldo real de las cuentas de la operacion. Nunca se edita ni se borra
