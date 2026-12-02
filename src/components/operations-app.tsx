@@ -2609,18 +2609,19 @@ function ConfirmationOrderCard({
   };
 
   return (
-    <Card className="grid gap-2 p-3">
+    // flex y no grid: en un grid la columna crece con el texto mas largo y la tarjeta se sale del movil.
+    <Card className="flex min-w-0 flex-col gap-2 p-3">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-bold">{code}</h3>
-            {order.messageConfirmedAt && <MessageConfirmedBadge />}
+            {order.status === "imported" && order.messageConfirmedAt && <MessageConfirmedBadge />}
           </div>
           <p className="truncate text-sm text-ink-70">{order.customerName}{sellerName ? ` · ${sellerName}` : ""}</p>
         </div>
         <p className="shrink-0 text-right text-sm font-bold"><span className="tabular">{formatCop(order.totalCop)}</span></p>
       </div>
-      <div className="grid gap-1 text-xs text-ink-70">
+      <div className="grid min-w-0 gap-1 text-xs text-ink-70">
         <a className="focus-ring flex min-h-11 min-w-0 items-center gap-2 font-semibold text-fg" href={`tel:${order.customerPhone}`}>
           <Phone className="shrink-0" size={14} /> <span className="truncate">{order.customerPhone}</span>
         </a>
