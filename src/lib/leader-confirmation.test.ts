@@ -132,16 +132,22 @@ describe("bandeja del lider (src/lib/confirmation-queue.ts)", async () => {
     expect(confirmationSectionOf({ status: "picked_up" })).toBeNull();
   });
 
-  it("el mas antiguo primero en cada seccion", () => {
+  it("el mas reciente primero en cada seccion", () => {
     const queue = buildConfirmationQueue([
-      at("2026-12-02T10:00:00.000Z"),
       at("2026-12-01T10:00:00.000Z"),
+      at("2026-12-02T10:00:00.000Z"),
       at("2026-11-30T10:00:00.000Z", { messageConfirmedAt: NOW }),
       at("2026-11-29T10:00:00.000Z", { status: "assigned" })
     ]);
-    expect(queue.pending.map((item) => item.id)).toEqual(["2026-12-01T10:00:00.000Z", "2026-12-02T10:00:00.000Z"]);
+    expect(queue.pending.map((item) => item.id)).toEqual(["2026-12-02T10:00:00.000Z", "2026-12-01T10:00:00.000Z"]);
     expect(queue.message).toHaveLength(1);
     expect(queue.released).toHaveLength(0);
+  });
+
+  it("ordena por la hora real aunque las fechas traigan zonas distintas", () => {
+    // 20:55 en Bogota = 01:55Z del dia siguiente: es POSTERIOR a las 00:10Z, aunque como texto vaya antes.
+    const queue = buildConfirmationQueue([at("2026-11-30T00:10:00.000Z"), at("2026-11-29T20:55:04-05:00"), at("sin-fecha")]);
+    expect(queue.pending.map((item) => item.id)).toEqual(["2026-11-29T20:55:04-05:00", "2026-11-30T00:10:00.000Z", "sin-fecha"]);
   });
 
   it("busca por codigo, nombre sin acentos y telefono con o sin separadores", () => {

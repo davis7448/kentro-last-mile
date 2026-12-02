@@ -44,8 +44,11 @@ export function matchesConfirmationSearch(order: Order, search: string): boolean
 export type ConfirmationQueue = Record<ConfirmationSection, Order[]>;
 
 /**
- * Reparte y ordena: el mas antiguo primero (es el que mas lleva esperando). Comparacion de cadenas ISO con
- * `<`, no `localeCompare`: ver docs/rendimiento.md.
+ * Reparte y ordena: el mas reciente primero, para que el lider vea arriba lo que acaba de entrar.
+ *
+ * Se compara la HORA, no el texto: `createdAt` llega con zonas distintas segun la via (Shopify manda
+ * `-05:00`, lo demas `Z`), y como cadenas `2026-11-29T20:55:04-05:00` queda antes que `2026-11-30T00:10:00Z`
+ * aunque sea despues. Se calcula una vez por pedido, no en cada comparacion (ver docs/rendimiento.md).
  */
 export function buildConfirmationQueue(orders: Order[], search = ""): ConfirmationQueue {
   const queue: ConfirmationQueue = { message: [], pending: [], address: [], released: [] };
@@ -54,8 +57,18 @@ export function buildConfirmationQueue(orders: Order[], search = ""): Confirmati
     if (!section || !matchesConfirmationSearch(order, search)) continue;
     queue[section].push(order);
   }
-  const oldestFirst = (left: Order, right: Order) => (left.createdAt < right.createdAt ? -1 : left.createdAt > right.createdAt ? 1 : 0);
-  for (const key of Object.keys(queue) as ConfirmationSection[]) queue[key].sort(oldestFirst);
+  const time = new Map<Order, number>();
+  const timeOf = (order: Order): number => {
+    let value = time.get(order);
+    if (value === undefined) {
+      value = Date.parse(order.createdAt);
+      if (Number.isNaN(value)) value = Number.NEGATIVE_INFINITY; // sin fecha legible: al final
+      time.set(order, value);
+    }
+    return value;
+  };
+  const newestFirst = (left: Order, right: Order) => timeOf(right) - timeOf(left) || 0;
+  for (const key of Object.keys(queue) as ConfirmationSection[]) queue[key].sort(newestFirst);
   return queue;
 }
 
