@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Bike, Boxes, Check, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, CreditCard, ExternalLink, FileDown, History, Image as ImageIcon, LogOut, MapPin, PackageCheck, Phone, Printer, QrCode, Route, Settings, ShieldCheck, Store, Truck, Users, Wallet, Wrench, X } from "lucide-react";
+import { AlertTriangle, Bike, Boxes, Check, CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, ClipboardList, CreditCard, ExternalLink, FileDown, History, Image as ImageIcon, LogOut, MapPin, PackageCheck, Phone, Printer, QrCode, Route, Settings, ShieldCheck, Store, Truck, Users, Wallet, Wrench, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { renderCode128Svg } from "@/lib/barcode";
 import { CashOutstandingOverdueCard, CashOutstandingSupplierPendingLine, CashOutstandingTab, isCashOutstandingTabRequested } from "./cash-outstanding-admin";
@@ -9,6 +9,7 @@ import { OrderAuditTrail } from "./order-audit-trail";
 import { StoreApiKeysAdminPanel } from "./store-api-keys-admin";
 import { StoreWriteKeySection } from "./store-api-write-key";
 import { ORDER_RANGE_PRESETS } from "@/lib/date-ranges";
+import { applyConfirmationResult, buildConfirmationQueue, CONFIRMATION_SECTIONS, type ConfirmationSection } from "@/lib/confirmation-queue";
 import type { OrderPeriodStats } from "@/lib/firebase/auth";
 import {
   cancelFirebaseOrder,
@@ -48,7 +49,7 @@ import {
   updateFirebaseOrderAdjustments,
   updateFirebaseSettlementStatus
 } from "@/lib/firebase/auth";
-import { createCommunityLeader, grantCommunityLeadership, disableCommunitySignupsInRange, dismissMassSignupAlert, fetchCommunityStats, fetchMyStoreTariff, getFirebaseOrderStats, getFirebasePlatformPosition, reassignSellerCommunity, setCommunityLeaderStatus, setCommunityLinkStatus, setCommunityLogo } from "@/lib/firebase/auth";
+import { createCommunityLeader, grantCommunityLeadership, disableCommunitySignupsInRange, dismissMassSignupAlert, fetchCommunityStats, fetchMyStoreTariff, getFirebaseConfirmationQueue, getFirebaseOrderStats, getFirebasePlatformPosition, reassignSellerCommunity, setCommunityLeaderStatus, setCommunityLinkStatus, setCommunityLogo } from "@/lib/firebase/auth";
 import { BULK_DISABLE_FAILURE_LABELS, BULK_DISABLE_SKIP_LABELS, ZONE_BASE_NOTICE, brandFor, communityBadgeFor, roleLabel, shouldOpenCommunitiesPanel, buildAdminCommunityList, buildBulkSignupDisableView, buildCommunityLeaderLiquidationRows, buildEmptyCommunityView, communityCashbackOwedCop, communityCashbackPaidCop, communityInvitePath, validateCommunityGrantForm, validateCommunityLeaderForm, type BulkSignupDisableOutcome, type CommunityGrantFormInput, type CommunityLeaderFormInput, type BulkSignupDisableView, type CommunityLeaderLiquidationRow } from "@/lib/community-view";
 import { availableHats, defaultHat, shouldShowHatSelector, type Hat, type SessionClaims } from "@/lib/session-hats";
 import { canBulkDisableCommunitySignups, canEditCommunityBrand, canReassignSellerCommunity, type Actor } from "../../functions/src/community-access";
@@ -58,7 +59,7 @@ import { buildCodReceivedSet, codEntriesByOrder, isSellerEntryEligible } from ".
 import { buildCommunityStats, metricDateSource, type CommunityStats, type RawCommunityAggregates } from "../../functions/src/community-stats-math";
 import { firebaseEnabled } from "@/lib/firebase/client";
 import { communityStoresState, storeProfileState, type LoadOutcome, type LoadReport } from "@/lib/load-status";
-import { canUseFirestoreStore, countSellerEntriesWithoutSettlementFlags, fetchOrdersByIds, fetchWalletEntriesByIds, fetchWalletEntriesByOrderIds, fetchWalletEntriesByType, fetchWalletEntriesInRange, fetchWalletHistoryPage, subscribeSupplierPendingCosts, findFirestoreOrders, loadFirestoreState, saveFirestoreCashSnapshot, saveFirestoreInventoryItem, saveFirestoreOrder, saveFirestoreOrderLabelPrint, saveFirestorePaysInCash, saveFirestoreProductCatalogItem, saveFirestoreShopifyInstallRequest, saveFirestoreState, saveFirestoreSupplier, saveFirestoreWalletEntries, saveFirestoreZone, subscribeFirestoreState } from "@/lib/firebase/state-store";
+import { canUseFirestoreStore, countSellerEntriesWithoutSettlementFlags, fetchOrdersByIds, fetchWalletEntriesByIds, fetchWalletEntriesByOrderIds, fetchWalletEntriesByType, fetchWalletEntriesInRange, fetchWalletHistoryPage, subscribeSupplierPendingCosts, findFirestoreOrders, loadFirestoreState, saveFirestoreCashSnapshot, saveFirestoreDriverConfirmsSeller, saveFirestoreInventoryItem, saveFirestoreOrder, saveFirestoreOrderLabelPrint, saveFirestorePaysInCash, saveFirestoreProductCatalogItem, saveFirestoreShopifyInstallRequest, saveFirestoreState, saveFirestoreSupplier, saveFirestoreWalletEntries, saveFirestoreZone, subscribeFirestoreState } from "@/lib/firebase/state-store";
 import type { FirestoreStateControls, PinOrdersResult } from "@/lib/firebase/state-store";
 import { useEntriesByIds, useEntriesByOrderIds, useWalletRead, useWalletSubscription } from "./use-wallet-supplement";
 import { combineStatus, driverPendingOrderIds, mergePreferringLive, orderIdsOfEntries, settlementSupplementIds, settlementsSignature } from "@/lib/wallet-supplement";
@@ -187,7 +188,7 @@ type Session = Omit<LocalAccount, "password"> & {
 };
 // El lider logistico tenia SEIS secciones dentro de "operations" mientras el riel mostraba dos
 // entradas. Ahora cada momento de su jornada es un destino propio.
-type AppView = "operations" | "wallet" | "liquidations" | "inventory" | "dispatch" | "finance" | "history" | "integrations" | "settings";
+type AppView = "operations" | "wallet" | "liquidations" | "inventory" | "dispatch" | "finance" | "history" | "integrations" | "settings" | "confirmations";
 function readAccounts(): LocalAccount[] {
   if (typeof window === "undefined") return [];
   const raw = window.localStorage.getItem(accountsKey);
@@ -1630,8 +1631,10 @@ function Header({
  * ~62px por boton y "Integraciones" mide unos 72px a 11px: como los `flex-1` no encogen por
  * debajo de su contenido, la barra desbordaria a lo ancho. En el riel de escritorio cabe entera.
  */
-const NAV_ITEMS: Array<{ view: AppView; label: string; short?: string; icon: React.ReactNode; roles: Role[] }> = [
+/** `onlyIfConfirms`: solo para el lider al que el admin le asigno tiendas que confirmar (hoy, el de DANDA). */
+const NAV_ITEMS: Array<{ view: AppView; label: string; short?: string; icon: React.ReactNode; roles: Role[]; onlyIfConfirms?: boolean }> = [
   { view: "operations", label: "Operacion", icon: <Route size={20} />, roles: ["admin", "seller", "seller_logistics", "driver", "messenger"] },
+  { view: "confirmations", label: "Confirmar", icon: <ClipboardCheck size={20} />, roles: ["driver"], onlyIfConfirms: true },
   { view: "dispatch", label: "Despacho", icon: <PackageCheck size={20} />, roles: ["driver"] },
   { view: "finance", label: "Finanzas", icon: <CreditCard size={20} />, roles: ["driver"] },
   { view: "wallet", label: "Wallet", icon: <Wallet size={20} />, roles: ["admin", "seller", "driver"] },
@@ -1642,8 +1645,8 @@ const NAV_ITEMS: Array<{ view: AppView; label: string; short?: string; icon: Rea
   { view: "settings", label: "Ajustes", icon: <Settings size={20} />, roles: ["admin"] }
 ];
 
-function ViewTabs({ activeView, onChange, role }: { activeView: AppView; onChange: (view: AppView) => void; role: Role }) {
-  const items = NAV_ITEMS.filter((item) => item.roles.includes(role));
+function ViewTabs({ activeView, onChange, role, confirmsOrders = false }: { activeView: AppView; onChange: (view: AppView) => void; role: Role; confirmsOrders?: boolean }) {
+  const items = NAV_ITEMS.filter((item) => item.roles.includes(role) && (!item.onlyIfConfirms || confirmsOrders));
   return (
     <>
       {/* Escritorio: riel fijo. */}
@@ -1979,6 +1982,7 @@ return (
             {order.addressRisk === "review" && (
               <span className="rounded bg-rust/10 px-2 py-1 text-xs font-semibold text-rust">direccion en riesgo</span>
             )}
+            {order.status === "imported" && order.messageConfirmedAt && <MessageConfirmedBadge />}
           </div>
           <p className="truncate text-sm text-ink-70">{seller?.name} · {order.customerName}</p>
         </div>
@@ -2068,7 +2072,7 @@ return (
             </button>
           )}
           {canConfirmImported && (
-            <ImportedOrderReviewForm order={order} state={state} setState={setState} onConfirm={() => void confirmImported()} />
+            <ImportedOrderReviewForm order={order} state={state} setState={setState} onConfirm={confirmImported} />
           )}
           {canAdjustOrder && (
             <AdminOrderAdjustmentForm order={order} state={state} setState={setState} />
@@ -2290,7 +2294,23 @@ function EvidenceSummary({ evidence }: { evidence: Evidence[] }) {
   );
 }
 
-function ImportedOrderReviewForm({ order, state, setState, onConfirm }: { order: Order; state: AppState; setState: (state: AppState) => void; onConfirm: () => void }) {
+function ImportedOrderReviewForm({
+  order,
+  state,
+  setState,
+  onConfirm,
+  onOrderUpdated,
+  hint = "Este pedido aun no aparece para lideres logisticos."
+}: {
+  order: Order;
+  state: AppState;
+  setState: (state: AppState) => void;
+  /** Se espera: si el servidor lo rechaza, el error sale en el formulario en vez de perderse en la consola. */
+  onConfirm: () => Promise<void> | void;
+  /** Para quien no guarda el pedido en `state.orders` (la bandeja del lider). */
+  onOrderUpdated?: (order: Order) => void;
+  hint?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [form, setForm] = useState({
     customerName: order.customerName,
@@ -2334,6 +2354,7 @@ function ImportedOrderReviewForm({ order, state, setState, onConfirm }: { order:
         quantity: Number(form.quantity) > 0 ? Number(form.quantity) : undefined
       });
       setState({ ...state, orders: state.orders.map((item) => (item.id === result.order.id ? result.order : item)) });
+      onOrderUpdated?.(result.order);
       setMessage("Cambios guardados.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "No se pudo guardar el pedido.");
@@ -2365,7 +2386,8 @@ function ImportedOrderReviewForm({ order, state, setState, onConfirm }: { order:
         quantity: Number(form.quantity) > 0 ? Number(form.quantity) : undefined
       });
       setState({ ...state, orders: state.orders.map((item) => (item.id === result.order.id ? result.order : item)) });
-      onConfirm();
+      onOrderUpdated?.(result.order);
+      await onConfirm();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "No se pudo confirmar el pedido.");
       setBusy(null);
@@ -2377,7 +2399,7 @@ function ImportedOrderReviewForm({ order, state, setState, onConfirm }: { order:
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="font-bold">Revisar antes de liberar</p>
-          <p className="text-xs text-ink-60">Este pedido aun no aparece para lideres logisticos.</p>
+          <p className="text-xs text-ink-60">{hint}</p>
         </div>
         <button className="focus-ring rounded-full border border-white/10 bg-panel px-3 py-2 text-xs font-semibold" type="button" onClick={() => setExpanded(!expanded)}>
           {expanded ? "Ocultar edicion" : "Editar datos"}
@@ -2425,6 +2447,211 @@ function ImportedOrderReviewForm({ order, state, setState, onConfirm }: { order:
         {busy === "confirm" ? "Confirmando..." : "Confirmar pedido y liberar a operacion"}
       </PrimaryActionButton>
     </div>
+  );
+}
+
+/** El cliente dijo "si" al bot, pero en esta tienda eso no libera el pedido: falta que lo confirme una persona. */
+function MessageConfirmedBadge() {
+  return <span className="rounded bg-acid/15 px-2 py-1 text-xs font-semibold text-acid">cliente confirmo por mensaje</span>;
+}
+
+/** Respaldo de `getConfirmationQueue` en modo local: misma seleccion que el servidor, sobre `state.orders`. */
+function localConfirmationQueue(state: AppState, driverId: string) {
+  const sellerIds = state.drivers.find((driver) => driver.id === driverId)?.confirmsSellerIds ?? [];
+  return {
+    sellers: state.sellers.filter((seller) => sellerIds.includes(seller.id)).map((seller) => ({ id: seller.id, name: seller.name })),
+    orders: state.orders.filter((order) => sellerIds.includes(order.sellerId) && !order.driverId && ["imported", "address_risk", "ready_to_assign"].includes(order.status)),
+    truncated: false
+  };
+}
+
+/**
+ * Bandeja "Confirmar" del lider logistico que atiende una tienda (hoy DANDA): todo lo de sus tiendas que aun
+ * no tiene lider. Los pedidos no estan en `state.orders` (las reglas no le dejan leer `imported` ajenos): los
+ * trae `getConfirmationQueue` y viven aqui. Al confirmar, el pedido pasa al pozo y lo vuelve a ver ahi.
+ */
+function ConfirmationQueueView({ state, setState, driverId }: { state: AppState; setState: (state: AppState) => void; driverId: string }) {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [sellers, setSellers] = useState<Array<{ id: string; name: string }>>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [truncated, setTruncated] = useState(false);
+  const [loadedAt, setLoadedAt] = useState("");
+  const [search, setSearch] = useState("");
+  const [section, setSection] = useState<ConfirmationSection | null>(null);
+  // La carga local lee el estado sin volver a dispararse con cada cambio de `state`.
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      // Modo local (demo y capturas): no hay servidor, la bandeja sale de los pedidos del estado.
+      const result = firebaseEnabled() ? await getFirebaseConfirmationQueue() : localConfirmationQueue(stateRef.current, driverId);
+      setOrders(result.orders);
+      setSellers(result.sellers);
+      setTruncated(Boolean(result.truncated));
+      setLoadedAt(new Date().toISOString());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo cargar la bandeja.");
+    } finally {
+      setLoading(false);
+    }
+  }, [driverId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const queue = useMemo(() => buildConfirmationQueue(orders, search), [orders, search]);
+  // Por defecto, lo primero que hay que hacer: lo que el cliente ya confirmo por mensaje.
+  const activeSection: ConfirmationSection = section ?? (queue.message.length > 0 ? "message" : "pending");
+  const activeMeta = CONFIRMATION_SECTIONS.find((item) => item.key === activeSection) ?? CONFIRMATION_SECTIONS[0];
+  const sellerNames = new Map(sellers.map((seller) => [seller.id, seller.name]));
+  const replaceOrder = (updated: Order) => setOrders((current) => applyConfirmationResult(current, updated));
+
+  return (
+    <main className="mx-auto grid w-full max-w-5xl gap-3 px-4 py-5">
+      <Card className="grid gap-3 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold">Confirmar pedidos</h2>
+            <p className="text-sm text-ink-60">{sellers.map((seller) => seller.name).join(", ") || "Sin tiendas asignadas"} · pedidos que aun no tienen ruta</p>
+          </div>
+          <button className="focus-ring min-h-11 rounded-full border border-white/10 px-4 text-sm font-semibold disabled:opacity-50" type="button" disabled={loading} onClick={() => void load()}>
+            {loading ? "Cargando..." : "Actualizar"}
+          </button>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="tablist" aria-label="Secciones de la bandeja">
+          {CONFIRMATION_SECTIONS.map((item) => {
+            const active = item.key === activeSection;
+            return (
+              <button
+                key={item.key}
+                className={`focus-ring grid min-h-14 min-w-0 gap-0.5 rounded-2xl px-3 py-2 text-left transition-colors ${active ? "bg-acid text-deep" : "border border-white/10 hover:bg-field"}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSection(item.key)}
+              >
+                <span className="tabular text-lg font-bold leading-none">{queue[item.key].length}</span>
+                <span className={`truncate text-xs font-semibold ${active ? "" : "text-ink-60"}`}>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <input
+          className="focus-ring min-h-11 rounded-full border border-white/10 px-4 text-sm"
+          placeholder="Buscar por KNT, cliente, telefono o direccion"
+          aria-label="Buscar pedido"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        {loadedAt && <p className="text-xs text-ink-60">Actualizado {formatDateTime(loadedAt)}. {activeMeta.hint}</p>}
+        {truncated && <p className="rounded-2xl bg-rust/10 px-3 py-2 text-xs text-rust">Hay mas pedidos de los que caben en la bandeja: se muestran los primeros 1.000 por tienda.</p>}
+        {error && (
+          <p className="rounded-2xl bg-rust/10 px-3 py-2 text-sm text-rust" role="alert">{error}</p>
+        )}
+      </Card>
+      <PaginatedList
+        items={queue[activeSection]}
+        pageSize={8}
+        className="grid gap-3"
+        empty={<Card className="p-4 text-sm text-ink-60">{loading ? "Cargando pedidos..." : search ? "Ningun pedido coincide con la busqueda." : "No hay pedidos en esta seccion."}</Card>}
+      >
+        {(order) => (
+          <ConfirmationOrderCard key={order.id} order={order} sellerName={sellerNames.get(order.sellerId)} state={state} setState={setState} onOrderUpdated={replaceOrder} />
+        )}
+      </PaginatedList>
+    </main>
+  );
+}
+
+function ConfirmationOrderCard({
+  order,
+  sellerName,
+  state,
+  setState,
+  onOrderUpdated
+}: {
+  order: Order;
+  sellerName?: string;
+  state: AppState;
+  setState: (state: AppState) => void;
+  onOrderUpdated: (order: Order) => void;
+}) {
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState("");
+  const code = order.trackingCode ?? order.shopifyOrderId;
+  const products = (order.lineItems && order.lineItems.length > 0 ? order.lineItems : [{ productName: order.productName, sku: order.sku, quantity: order.quantity ?? 1 }])
+    .map((line) => `${line.productName || line.sku || "Producto"} x${line.quantity}`)
+    .join(" · ");
+
+  const confirm = async () => {
+    const result = await confirmFirebaseImportedOrder(order.id);
+    onOrderUpdated(result.order);
+  };
+
+  const cancel = async () => {
+    const reason = window.prompt(`Anular pedido ${code}? Escribe el motivo (por ejemplo: el cliente no lo quiere).`);
+    if (reason === null) return;
+    setCancelBusy(true);
+    setCancelError("");
+    try {
+      const result = await cancelFirebaseOrder({ orderId: order.id, reason: reason.trim() || "Anulado por el lider al confirmar" });
+      onOrderUpdated(result.order);
+    } catch (reasonError) {
+      setCancelError(reasonError instanceof Error ? reasonError.message : "No se pudo anular el pedido.");
+    } finally {
+      setCancelBusy(false);
+    }
+  };
+
+  return (
+    <Card className="grid gap-2 p-3">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-bold">{code}</h3>
+            {order.messageConfirmedAt && <MessageConfirmedBadge />}
+          </div>
+          <p className="truncate text-sm text-ink-70">{order.customerName}{sellerName ? ` · ${sellerName}` : ""}</p>
+        </div>
+        <p className="shrink-0 text-right text-sm font-bold"><span className="tabular">{formatCop(order.totalCop)}</span></p>
+      </div>
+      <div className="grid gap-1 text-xs text-ink-70">
+        <a className="focus-ring flex min-h-11 min-w-0 items-center gap-2 font-semibold text-fg" href={`tel:${order.customerPhone}`}>
+          <Phone className="shrink-0" size={14} /> <span className="truncate">{order.customerPhone}</span>
+        </a>
+        <p className="flex min-w-0 gap-2"><MapPin className="shrink-0" size={14} /> <span className="min-w-0 break-words">{order.addressRaw}</span></p>
+        <p className="min-w-0 break-words">{products}</p>
+        <p className="text-ink-60">Entro {formatDateTime(order.createdAt)}{order.messageConfirmedAt ? ` · confirmo por mensaje ${formatDateTime(order.messageConfirmedAt)}` : ""}</p>
+        {order.messageConfirmedAddress && (
+          <p className="rounded-2xl bg-field px-3 py-2 text-ink-70">Direccion que dio en el chat: <span className="font-semibold text-fg">{order.messageConfirmedAddress}</span></p>
+        )}
+        {order.messageConfirmedName && <p className="text-ink-60">Nombre en el chat: {order.messageConfirmedName}</p>}
+      </div>
+      {order.status === "imported" && (
+        <>
+          <ImportedOrderReviewForm
+            order={order}
+            state={state}
+            setState={setState}
+            onConfirm={confirm}
+            onOrderUpdated={onOrderUpdated}
+            hint="Al confirmar pasa al pozo de pedidos y ya se puede imprimir su rotulo."
+          />
+          <button className="focus-ring min-h-11 rounded-full border border-rust/40 px-3 text-sm font-semibold text-rust disabled:opacity-50" type="button" disabled={cancelBusy} onClick={() => void cancel()}>
+            {cancelBusy ? "Anulando..." : "Anular pedido"}
+          </button>
+        </>
+      )}
+      {order.status === "address_risk" && <p className="rounded-2xl bg-rust/10 px-3 py-2 text-xs text-rust">Direccion en revision: la resuelve el administrador.</p>}
+      {order.status === "ready_to_assign" && <p className="rounded-2xl bg-field px-3 py-2 text-xs text-ink-60">Confirmado. Esta en el pozo, listo para asignar a una ruta.</p>}
+      {order.status === "cancelled" && <p className="rounded-2xl bg-field px-3 py-2 text-xs text-ink-60">Anulado.</p>}
+      {cancelError && <p className="rounded-2xl bg-rust/10 px-3 py-2 text-xs text-rust" role="alert">{cancelError}</p>}
+    </Card>
   );
 }
 
@@ -5669,7 +5896,7 @@ function AdminView({ state, setState, session, onNavigate, orderSearch, onOrderS
             <StoreWebhookConfigsPanel configs={state.storeWebhookConfigs ?? []} sellers={state.sellers} />
           </CollapsiblePanel>
           <CollapsiblePanel flush title="Confirmacion por UChat" summary="Confirmacion automatica por WhatsApp">
-            <UchatConfigsAdminPanel configs={state.storeWebhookConfigs ?? []} sellers={state.sellers} />
+            <UchatConfigsAdminPanel configs={state.storeWebhookConfigs ?? []} sellers={state.sellers} state={state} setState={setState} />
           </CollapsiblePanel>
         </div>
       )}
@@ -11326,13 +11553,17 @@ function UchatConfigForm({ sellerId, config }: { sellerId: string; config?: Stor
           {config?.lastUchatPullAt ? `Ultimo chequeo: ${formatDateTime(config.lastUchatPullAt)}` : "Sin chequeos aun"}
         </span>
       </div>
-      <p className="text-xs text-ink-60">Kentro consulta la API de Chateapro / Chatby cada ~2 h y pasa a &quot;Listo para asignar&quot; los pedidos marcados como Verificado o Confirmado (sincronizando direccion). El token se guarda del lado servidor, no se muestra.</p>
+      <p className="text-xs text-ink-60">
+        {config?.uchatConfirmMode === "mark"
+          ? "Kentro consulta la API de Chateapro / Chatby cada ~2 h y marca \"cliente confirmo por mensaje\" los pedidos Verificados o Confirmados. No los libera: los confirma el lider asignado. El token se guarda del lado servidor, no se muestra."
+          : "Kentro consulta la API de Chateapro / Chatby cada ~2 h y pasa a \"Listo para asignar\" los pedidos marcados como Verificado o Confirmado (sincronizando direccion). El token se guarda del lado servidor, no se muestra."}
+      </p>
       {message && <p className="text-xs font-semibold text-fg">{message}</p>}
     </div>
   );
 }
 
-function UchatConfigsAdminPanel({ configs, sellers }: { configs: StoreWebhookConfig[]; sellers: Seller[] }) {
+function UchatConfigsAdminPanel({ configs, sellers, state, setState }: { configs: StoreWebhookConfig[]; sellers: Seller[]; state: AppState; setState: (state: AppState) => void }) {
   const orderedSellers = [...sellers].sort((left, right) => String(left.name ?? "").localeCompare(String(right.name ?? "")));
   return (
     <Card>
@@ -11344,11 +11575,104 @@ function UchatConfigsAdminPanel({ configs, sellers }: { configs: StoreWebhookCon
             <div key={seller.id} className="grid gap-2 rounded-2xl border border-white/10 p-3 text-sm">
               <p className="font-semibold">{seller.name}</p>
               <UchatConfigForm sellerId={seller.id} config={config} />
+              <ConfirmationOwnerControls sellerId={seller.id} config={config} state={state} setState={setState} />
             </div>
           );
         }}
       </PaginatedList>
     </Card>
+  );
+}
+
+/**
+ * Quien confirma los pedidos de una tienda (solo admin). Dos decisiones que van juntas:
+ *  - el modo del bot: liberar el pedido (lo de siempre) o solo marcarlo "cliente confirmo por mensaje";
+ *  - que lideres logisticos tienen la bandeja "Confirmar" de esta tienda (`drivers/{id}.confirmsSellerIds`).
+ * Hoy se usa para DANDA: el bot marca y el lider confirma.
+ */
+function ConfirmationOwnerControls({ sellerId, config, state, setState }: { sellerId: string; config?: StoreWebhookConfig; state: AppState; setState: (state: AppState) => void }) {
+  const [mode, setMode] = useState<"release" | "mark">(config?.uchatConfirmMode === "mark" ? "mark" : "release");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
+  const activeDrivers = state.drivers.filter((driver) => driver.active);
+  const confirmingDrivers = state.drivers.filter((driver) => driver.confirmsSellerIds?.includes(sellerId));
+
+  async function saveMode(nextMode: "release" | "mark") {
+    setBusy("mode");
+    setMessage("");
+    try {
+      // `enabled` va explicito: si se omite, el servidor reactiva una configuracion pausada.
+      const result = await setFirebaseStoreUchatConfig({ sellerId, confirmMode: nextMode, enabled: Boolean(config?.uchatConfirmEnabled) });
+      setMode(result.confirmMode);
+      setMessage(result.confirmMode === "mark" ? "El bot ahora solo marca los pedidos confirmados por mensaje." : "El bot vuelve a confirmar y liberar los pedidos.");
+    } catch (error) {
+      setMessage(`Error: ${(error as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleDriver(driver: Driver) {
+    const confirms = !driver.confirmsSellerIds?.includes(sellerId);
+    setBusy(driver.id);
+    setMessage("");
+    try {
+      if (firebaseEnabled()) await saveFirestoreDriverConfirmsSeller(driver.id, sellerId, confirms);
+      const nextIds = confirms ? [...(driver.confirmsSellerIds ?? []), sellerId] : (driver.confirmsSellerIds ?? []).filter((id) => id !== sellerId);
+      setState({ ...state, drivers: state.drivers.map((item) => (item.id === driver.id ? { ...item, confirmsSellerIds: nextIds } : item)) });
+    } catch (error) {
+      setMessage(`Error: ${(error as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="grid gap-2 rounded-2xl border border-white/10 bg-panel p-3">
+      <p className="font-semibold text-fg">Quien confirma los pedidos</p>
+      <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Que hace el bot al ver un pedido confirmado">
+        {([
+          ["release", "El bot confirma", "Pasa a listo para asignar y se puede imprimir el rotulo."],
+          ["mark", "El bot solo marca", "Queda \"cliente confirmo por mensaje\"; lo confirma un lider."]
+        ] as const).map(([value, label, detail]) => (
+          <button
+            key={value}
+            className={`focus-ring grid min-h-11 gap-0.5 rounded-2xl px-3 py-2 text-left text-xs disabled:opacity-50 ${mode === value ? "bg-acid text-deep" : "border border-white/10 text-ink-60 hover:bg-field"}`}
+            type="button"
+            role="radio"
+            aria-checked={mode === value}
+            disabled={busy !== null || mode === value}
+            onClick={() => void saveMode(value)}
+          >
+            <span className="font-semibold">{label}</span>
+            <span>{detail}</span>
+          </button>
+        ))}
+      </div>
+      <p className="text-xs text-ink-60">Lideres con la bandeja &quot;Confirmar&quot; de esta tienda:</p>
+      <div className="flex flex-wrap gap-2">
+        {activeDrivers.map((driver) => {
+          const on = Boolean(driver.confirmsSellerIds?.includes(sellerId));
+          return (
+            <button
+              key={driver.id}
+              className={`focus-ring min-h-11 rounded-full px-3 text-xs font-semibold disabled:opacity-50 ${on ? "bg-acid text-deep" : "border border-white/10 text-ink-60 hover:bg-field"}`}
+              type="button"
+              aria-pressed={on}
+              disabled={busy !== null}
+              onClick={() => void toggleDriver(driver)}
+            >
+              {busy === driver.id ? "Guardando..." : driver.name}
+            </button>
+          );
+        })}
+        {activeDrivers.length === 0 && <span className="text-xs text-ink-60">No hay lideres activos.</span>}
+      </div>
+      {mode === "mark" && confirmingDrivers.length === 0 && (
+        <p className="rounded-2xl bg-rust/10 px-3 py-2 text-xs text-rust">Nadie confirma esta tienda: sus pedidos se quedaran sin confirmar. Asigna un lider o vuelve a &quot;El bot confirma&quot;.</p>
+      )}
+      {message && <p className="text-xs font-semibold text-fg">{message}</p>}
+    </div>
   );
 }
 
@@ -13884,6 +14208,10 @@ export function OperationsApp() {
     return { ...state, orders: [...extra, ...state.orders] };
   }, [state, foundOrders]);
 
+  // El lider ve "Confirmar" solo si el admin le asigno tiendas (lo lee de su propio documento de lider).
+  // Es solo presentacion: quien puede confirmar lo decide el servidor en cada llamada.
+  const driverConfirmsOrders = session?.role === "driver" && (state.drivers.find((driver) => driver.id === session.profileId)?.confirmsSellerIds?.length ?? 0) > 0;
+
   useEffect(() => {
     const orderParam = new URLSearchParams(window.location.search).get("order")?.trim() ?? "";
     setOrderSearch(orderParam);
@@ -14054,10 +14382,11 @@ export function OperationsApp() {
     if (activeView === "liquidations" && session.role === "admin") return <LiquidationsPage state={viewState} setState={setState} uid={session.id} walletLive={!loadReport.issues.includes("wallet_unavailable")} />;
     if (activeView === "inventory" && session.role === "admin") return <InventoryPage state={viewState} setState={setState} />;
     if (session.role === "seller" || session.role === "seller_logistics") return <SellerView state={viewState} setState={setState} session={session} orderSearch={orderSearch} onOrderSearchChange={setOrderSearch} startDate={orderStartDate} endDate={orderEndDate} statusFilter={orderStatusFilter} historyStart={historyStart} searchingHistory={searchingServer} view={activeView} onStartDate={setOrderStartDateManual} onEndDate={setOrderEndDateManual} onStatusFilter={setOrderStatusFilter} onSelectRange={applyOrderRange} periodStats={periodStats} periodStatsError={periodStatsError} hideFinance={session.role === "seller_logistics"} loadOutcome={loadOutcome} onRetryLoad={retryLoad} />;
+    if (session.role === "driver" && activeView === "confirmations" && driverConfirmsOrders) return <ConfirmationQueueView state={viewState} setState={setState} driverId={session.profileId} />;
     if (session.role === "driver") return <DriverView state={viewState} setState={setState} session={session} orderSearch={orderSearch} onOrderSearchChange={setOrderSearch} view={activeView} historyStart={historyStart} onWidenHistory={widenHistoryWindow} onPinSettlementOrders={pinSettlementOrders} />;
     if (session.role === "messenger") return <MessengerView state={viewState} setState={setState} session={session} orderSearch={orderSearch} onOrderSearchChange={setOrderSearch} historyStart={historyStart} />;
     return <AdminView view={activeView} state={viewState} setState={setState} session={session} onNavigate={setActiveView} orderSearch={orderSearch} onOrderSearchChange={setOrderSearch} startDate={orderStartDate} endDate={orderEndDate} statusFilter={orderStatusFilter} sellerFilter={orderSellerFilter} historyStart={historyStart} searchingHistory={searchingServer} onStartDate={setOrderStartDateManual} onEndDate={setOrderEndDateManual} onStatusFilter={setOrderStatusFilter} onSellerFilter={setOrderSellerFilter} onSelectRange={applyOrderRange} periodStats={periodStats} periodStatsError={periodStatsError} />;
-  }, [activeHat, activeView, applyOrderRange, historyStart, orderEndDate, orderSearch, orderSellerFilter, orderStartDate, orderStatusFilter, periodStats, periodStatsError, searchingServer, session, setOrderEndDateManual, setOrderStartDateManual, viewState, setState, widenHistoryWindow, pinSettlementOrders, loadOutcome, loadReport, retryLoad]);
+  }, [activeHat, activeView, applyOrderRange, historyStart, orderEndDate, orderSearch, orderSellerFilter, orderStartDate, orderStatusFilter, periodStats, periodStatsError, searchingServer, session, setOrderEndDateManual, setOrderStartDateManual, viewState, setState, widenHistoryWindow, pinSettlementOrders, loadOutcome, loadReport, retryLoad, driverConfirmsOrders]);
 
   if (!session) return <AuthScreen onSubmit={handleAuth} needsBootstrap={needsBootstrap} />;
 
@@ -14066,7 +14395,7 @@ export function OperationsApp() {
       {/* Con el sombrero de comunidad no hay destinos operativos que ofrecer: esa pantalla es una
           sola, igual que hoy para el lider de comunidad. El riel se filtra por ese papel en vez de
           inventar una lista aparte. */}
-      <ViewTabs activeView={activeView} onChange={setActiveView} role={activeHat === "community" ? "community_leader" : session.role} />
+      <ViewTabs activeView={activeView} onChange={setActiveView} role={activeHat === "community" ? "community_leader" : session.role} confirmsOrders={driverConfirmsOrders} />
       {/* pb-24 en movil deja libre la barra inferior; md:pl-[84px] deja sitio al riel. */}
       <div className="min-w-0 pb-24 md:pb-0 md:pl-[84px]">
         <Header session={session} remoteEnabled={remoteEnabled} onSignOut={signOut} hat={activeHat} canPickHat={canPickHat} onHatChange={setHatChoice} />

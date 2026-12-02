@@ -494,14 +494,26 @@ export async function createFirebaseStoreWebhookConfig(input: { sellerId: string
   return result.data as { config: StoreWebhookConfig; webhookUrl: string };
 }
 
-export async function setFirebaseStoreUchatConfig(input: { sellerId: string; apiToken?: string; baseUrl?: string; platform?: "chatby" | "chateapro" | "lucidbot"; dropiApiToken?: string; enabled?: boolean }) {
+export async function setFirebaseStoreUchatConfig(input: { sellerId: string; apiToken?: string; baseUrl?: string; platform?: "chatby" | "chateapro" | "lucidbot"; dropiApiToken?: string; enabled?: boolean; confirmMode?: "release" | "mark" }) {
   const client = getFirebaseClient();
   if (!client) throw new Error("Firebase no esta configurado.");
   const functions = getFunctions(client.app, "us-central1");
   const callable = httpsCallable(functions, "setStoreUchatConfig");
   const payload = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
   const result = await callable(payload);
-  return result.data as { ok: boolean; configured: boolean; enabled: boolean; platform: "chatby" | "chateapro" | "lucidbot"; dropiConfigured: boolean };
+  return result.data as { ok: boolean; configured: boolean; enabled: boolean; platform: "chatby" | "chateapro" | "lucidbot"; dropiConfigured: boolean; confirmMode: "release" | "mark" };
+}
+
+export type ConfirmationQueueResult = { sellers: Array<{ id: string; name: string }>; orders: Order[]; truncated?: boolean };
+
+/** Bandeja del lider que confirma pedidos de ciertas tiendas (functions/src/confirmation-queue.ts). */
+export async function getFirebaseConfirmationQueue(): Promise<ConfirmationQueueResult> {
+  const client = getFirebaseClient();
+  if (!client) throw new Error("Firebase no esta configurado.");
+  const functions = getFunctions(client.app, "us-central1");
+  const callable = httpsCallable(functions, "getConfirmationQueue");
+  const result = await callable({});
+  return result.data as ConfirmationQueueResult;
 }
 
 /**

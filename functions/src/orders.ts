@@ -412,6 +412,38 @@ function panelActor(uid: string, role: "admin" | "seller" | "seller_logistics", 
 }
 
 /**
+ * Tiendas cuyos pedidos confirma este lider logistico (`drivers/{id}.confirmsSellerIds`, solo lo escribe
+ * el admin). Se lee del documento en cada llamada, nunca del cliente: quitarle una tienda surte efecto ya.
+ */
+export async function loadDriverConfirmSellerIds(driverId: string): Promise<string[]> {
+  if (!driverId) return [];
+  const snap = await getFirestore().collection("drivers").doc(driverId).get();
+  const value = snap.data()?.confirmsSellerIds;
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+}
+
+/**
+ * Actor de las tres acciones de confirmacion (confirmar, editar antes de confirmar, anular). Admin y tienda
+ * como siempre; el lider logistico solo si el admin le asigno alguna tienda que confirmar. Que el pedido sea
+ * de una de ESAS tiendas, y que aun no tenga lider, lo decide el nucleo (`order-seller-actions.ts`).
+ */
+async function confirmationActor(
+  request: { auth?: { uid: string; token: Record<string, unknown> } },
+  deniedMessage: string
+): Promise<SellerActor> {
+  const role = request.auth?.token.role;
+  const sellerClaim = typeof request.auth?.token.sellerId === "string" ? request.auth.token.sellerId : undefined;
+  if (!request.auth) throw new HttpsError("permission-denied", deniedMessage);
+  if (role === "admin" || role === "seller" || role === "seller_logistics") return panelActor(request.auth.uid, role, sellerClaim);
+  if (role === "driver") {
+    const driverId = typeof request.auth.token.driverId === "string" ? request.auth.token.driverId : "";
+    const confirmsSellerIds = await loadDriverConfirmSellerIds(driverId);
+    if (confirmsSellerIds.length > 0) return { kind: "user", uid: request.auth.uid, role: "driver", driverId, confirmsSellerIds };
+  }
+  throw new HttpsError("permission-denied", deniedMessage);
+}
+
+/**
  * Traduce el resultado del ejecutor (politica `panel`) a lo que las callables respondian antes de la
  * spec 029: el pedido tal como queda, o el `HttpsError` con el mismo codigo y mensaje de siempre.
  * `invalidMessage` es el texto del `invalid-argument` propio de cada callable.
@@ -439,23 +471,20 @@ function panelOrderOrThrow(result: SellerActionRunResult, invalidMessage: string
 // Esta esta en la ruta caliente del domiciliario, que lo paga al cerrar el primer pedido del
 // dia. Sin `minInstances`: eso si tendria coste fijo mensual.
 export const confirmImportedOrder = onCall({ memory: "512MiB" }, async (request) => {
-  const role = request.auth?.token.role;
-  const sellerClaim = typeof request.auth?.token.sellerId === "string" ? request.auth.token.sellerId : undefined;
-  if (!request.auth || (role !== "admin" && role !== "seller" && role !== "seller_logistics")) {
-    throw new HttpsError("permission-denied", "Only admins and sellers can confirm imported orders.");
-  }
+  const actor = await confirmationActor(request, "Only admins and sellers can confirm imported orders.");
 
   const parsed = confirmImportedOrderSchema.safeParse(request.data);
   if (!parsed.success) {
     throw new HttpsError("invalid-argument", "Invalid confirm order data.", parsed.error.flatten());
   }
 
+
   // Spec 029 (RF_19): la regla (precondiciones, parche, evento, historial) vive en el nucleo
   // compartido con la Store API; aqui solo se traduce la sesion a actor y el rechazo a HttpsError.
   const result = await runConfirm(sellerActionDeps(), {
     orderId: parsed.data.orderId,
     policy: "panel",
-    actor: panelActor(request.auth.uid, role, sellerClaim),
+    actor,
     input: {},
     now: new Date().toISOString()
   });
@@ -496,11 +525,7 @@ function resolveEditedOrderLines(
 }
 
 export const updateImportedOrder = onCall(async (request) => {
-  const role = request.auth?.token.role;
-  const sellerClaim = typeof request.auth?.token.sellerId === "string" ? request.auth.token.sellerId : undefined;
-  if (!request.auth || (role !== "admin" && role !== "seller" && role !== "seller_logistics")) {
-    throw new HttpsError("permission-denied", "Only admins and sellers can edit imported orders.");
-  }
+  const actor = await confirmationActor(request, "Only admins and sellers can edit imported orders.");
 
   const parsed = updateImportedOrderSchema.safeParse(request.data);
   if (!parsed.success) {
@@ -514,7 +539,7 @@ export const updateImportedOrder = onCall(async (request) => {
   const result = await runDeliveryCorrection(sellerActionDeps(), {
     orderId: input.orderId,
     policy: "panel",
-    actor: panelActor(request.auth.uid, role, sellerClaim),
+    actor,
     input: {
       customerName: input.customerName,
       customerPhone: input.customerPhone,
@@ -1084,23 +1109,20 @@ export const unassignMessengerFromOrders = onCall(async (request) => {
 });
 
 export const cancelOrder = onCall(async (request) => {
-  const role = request.auth?.token.role;
-  const sellerClaim = typeof request.auth?.token.sellerId === "string" ? request.auth.token.sellerId : undefined;
-  if (!request.auth || (role !== "admin" && role !== "seller" && role !== "seller_logistics")) {
-    throw new HttpsError("permission-denied", "Only admins and sellers can cancel orders.");
-  }
+  const actor = await confirmationActor(request, "Only admins and sellers can cancel orders.");
 
   const parsed = cancelOrderSchema.safeParse(request.data);
   if (!parsed.success) {
     throw new HttpsError("invalid-argument", "Invalid cancel order data.", parsed.error.flatten());
   }
 
+
   // Spec 029 (RF_19): estados cerrados, pedidos ya recogidos, liberacion de inventario, parche
   // (incluido conservar el lider), evento e historial los decide el nucleo con politica `panel`.
   const result = await runCancel(sellerActionDeps(), {
     orderId: parsed.data.orderId,
     policy: "panel",
-    actor: panelActor(request.auth.uid, role, sellerClaim),
+    actor,
     input: { reason: parsed.data.reason },
     now: new Date().toISOString()
   });
