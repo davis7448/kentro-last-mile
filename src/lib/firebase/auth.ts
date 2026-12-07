@@ -640,6 +640,8 @@ export async function recordFirebaseSellerAbono(input: {
   amountCop: number;
   note?: string;
   chargeGmf?: boolean;
+  /** Uno por formulario: el servidor trata como uno solo los envios con el mismo id. */
+  requestId?: string;
 }) {
   const client = getFirebaseClient();
   if (!client) throw new Error("Firebase no esta configurado.");
@@ -647,7 +649,7 @@ export async function recordFirebaseSellerAbono(input: {
   const callable = httpsCallable(functions, "recordSellerAbono");
   const payload = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
   const result = await callable(payload);
-  return result.data as { walletEntry: WalletEntry; gmfEntry: WalletEntry | null; gmfCop: number; netOwedBeforeCop: number; amountCop: number };
+  return result.data as { walletEntry: WalletEntry; gmfEntry: WalletEntry | null; gmfCop: number; netOwedBeforeCop: number; amountCop: number; duplicate?: boolean };
 }
 
 export async function reconcileFirebaseInventoryReservations() {

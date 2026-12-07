@@ -12,7 +12,9 @@ import {
   skuKeyOf,
   summarizeOrderLines
 } from "./inventory-movements";
+import { logger } from "firebase-functions/v2";
 import { gmfForPayout } from "./gmf";
+import { abonoFingerprint, findDuplicateAbono, type AbonoGuard } from "./abono-guard";
 import { pickupLabelBlockMessage } from "./pickup-label-gate";
 import { buildDriverSettlementFields, driverCorteOrderIdsAtCreation, type DriverLedgerContext, refreshFrozenReceipts } from "./driver-cash-ledger";
 import { assertNoCrossedRecalc, CrossedRecalcError, loadDeliveredBy, loadDriverLedgerContext, MissingBaselineError, recalculateDriverSettlement } from "./driver-ledger-io";
@@ -157,7 +159,9 @@ const sellerAbonoSchema = z.object({
    * Va por transaccion porque un mismo vendedor puede recibir una vez en efectivo y otra por
    * transferencia, y quien paga lo sabe en el momento, no antes.
    */
-  chargeGmf: z.boolean().optional()
+  chargeGmf: z.boolean().optional(),
+  /** Id que el cliente genera una vez por formulario: frena el doble clic (ver abono-guard.ts). */
+  requestId: z.string().trim().min(8).max(80).optional()
 });
 
 const supplierAbonoSchema = z.object({
@@ -2007,23 +2011,55 @@ export const recordSellerAbono = onCall(async (request) => {
       })) as WalletEntryDoc)
     : null;
   const auditRef = newAuditRef(db);
+  const fingerprint = abonoFingerprint({ amountCop: input.amountCop, note: input.note, chargeGmf, requestId: input.requestId });
+  const guardRef = db.collection("sellerAbonoGuards").doc(input.sellerId);
+  const entriesRef = db.collection("walletEntries");
 
-  const batch = db.batch();
-  batch.set(db.collection("walletEntries").doc(entryId), abonoEntry);
-  if (gmfEntry) batch.set(db.collection("walletEntries").doc(gmfEntry.id), gmfEntry);
-  batch.set(auditRef, {
-    id: auditRef.id,
-    actorId: request.auth?.uid,
-    actorRole: role,
-    action: "seller.abono",
-    entity: "seller",
-    entityId: input.sellerId,
-    summary: `Abono de ${amountCop} COP a ${sellerName}`,
-    createdAt: now
+  // El freno y el abono van en la misma transaccion: dos llamadas simultaneas (doble clic) se
+  // serializan sobre `guardRef` y la segunda devuelve el abono de la primera en vez de repetirlo.
+  const outcome = await db.runTransaction(async (tx) => {
+    const guardSnap = await tx.get(guardRef);
+    const duplicate = findDuplicateAbono(guardSnap.data() as AbonoGuard | undefined, fingerprint, Date.now());
+    if (duplicate) {
+      const [prevEntry, prevGmf] = await Promise.all([
+        tx.get(entriesRef.doc(duplicate.entryId)),
+        duplicate.gmfEntryId ? tx.get(entriesRef.doc(duplicate.gmfEntryId)) : Promise.resolve(null)
+      ]);
+      if (prevEntry.exists) {
+        const prevAbono = prevEntry.data() as WalletEntryDoc;
+        const prevGmfEntry = prevGmf?.exists ? (prevGmf.data() as WalletEntryDoc) : null;
+        return {
+          duplicate: true,
+          walletEntry: prevAbono,
+          gmfEntry: prevGmfEntry,
+          gmfCop: prevGmfEntry ? -Number(prevGmfEntry.amountCop || 0) : 0,
+          amountCop: -Number(prevAbono.amountCop || 0)
+        };
+      }
+      // El abono previo ya no existe (se borro a mano): este se registra como nuevo.
+    }
+
+    tx.set(entriesRef.doc(entryId), abonoEntry);
+    if (gmfEntry) tx.set(entriesRef.doc(gmfEntry.id), gmfEntry);
+    tx.set(auditRef, {
+      id: auditRef.id,
+      actorId: request.auth?.uid,
+      actorRole: role,
+      action: "seller.abono",
+      entity: "seller",
+      entityId: input.sellerId,
+      summary: `Abono de ${amountCop} COP a ${sellerName}`,
+      createdAt: now
+    });
+    const guard: AbonoGuard = { fingerprint, entryId, gmfEntryId: gmfEntry?.id ?? null, at: now };
+    tx.set(guardRef, guard);
+    return { duplicate: false, walletEntry: abonoEntry, gmfEntry, gmfCop, amountCop };
   });
-  await batch.commit();
 
-  return { walletEntry: abonoEntry, gmfEntry, gmfCop, netOwedBeforeCop: Math.round(netOwedCop), amountCop };
+  if (outcome.duplicate) {
+    logger.warn("recordSellerAbono: abono repetido frenado", { sellerId: input.sellerId, entryId: outcome.walletEntry.id, fingerprint });
+  }
+  return { ...outcome, netOwedBeforeCop: Math.round(netOwedCop) };
 });
 
 /**
