@@ -8625,12 +8625,13 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
     mergeSettlement(updatedSettlement, walletEntries);
   };
 
-  const registerSellerAbono = async (sellerId: string, amountCop: number, note: string | undefined, chargeGmf: boolean) => {
+  const registerSellerAbono = async (sellerId: string, amountCop: number, note: string | undefined, chargeGmf: boolean, requestId: string) => {
     const { walletEntry, gmfEntry } = await recordFirebaseSellerAbono({
       sellerId,
       amountCop,
       note: note?.trim() || undefined,
-      chargeGmf
+      chargeGmf,
+      requestId
     });
     // El asiento del 4x1000 llega suelto (sin corte) para que el siguiente lo barra.
     const nuevos = gmfEntry ? [walletEntry, gmfEntry] : [walletEntry];
@@ -8816,11 +8817,11 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
           busy={busyId === `abono-${abonoTarget.sellerId}`}
           error={error}
           onClose={() => setAbonoTarget(null)}
-          onSave={(amountCop, note, chargeGmf) => {
+          onSave={(amountCop, note, chargeGmf, requestId) => {
             const target = abonoTarget;
             setBusyId(`abono-${target.sellerId}`);
             setError(null);
-            void registerSellerAbono(target.sellerId, amountCop, note, chargeGmf)
+            return registerSellerAbono(target.sellerId, amountCop, note, chargeGmf, requestId)
               .then(() => setAbonoTarget(null))
               .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "No se pudo registrar el abono."))
               .finally(() => setBusyId(null));
@@ -9618,9 +9619,14 @@ function SellerAbonoModal({
   busy: boolean;
   error?: string | null;
   onClose: () => void;
-  onSave: (amountCop: number, note: string | undefined, chargeGmf: boolean) => void;
+  onSave: (amountCop: number, note: string | undefined, chargeGmf: boolean, requestId: string) => Promise<unknown>;
 }) {
   useEscapeToClose(onClose);
+  // Doble clic = dos abonos (DANDA, 2026-12-07, 58 ms entre uno y otro). `busy` llega tarde: el
+  // segundo clic entra antes de que la pantalla vuelva a pintarse con el boton deshabilitado. El ref
+  // corta en el acto, y el id (uno por formulario) deja que el servidor reconozca la repeticion.
+  const submittingRef = useRef(false);
+  const [requestId] = useState(newAbonoRequestId);
   const [amount, setAmount] = useState(String(Math.max(0, receivableCop)));
   const [note, setNote] = useState("");
   // Se hereda la forma de pago de la cuenta, pero ESTE abono puede salir de otra forma: quien
@@ -9684,7 +9690,13 @@ function SellerAbonoModal({
             className="focus-ring rounded-full bg-acid px-3 py-2 text-sm font-semibold text-deep disabled:bg-field disabled:text-ink-60 disabled:cursor-not-allowed"
             type="button"
             disabled={busy || !validAmount}
-            onClick={() => onSave(amountCop, note.trim() || undefined, chargeGmf)}
+            onClick={() => {
+              if (submittingRef.current) return;
+              submittingRef.current = true;
+              void onSave(amountCop, note.trim() || undefined, chargeGmf, requestId).finally(() => {
+                submittingRef.current = false;
+              });
+            }}
           >
             {busy ? "Guardando..." : "Registrar abono"}
           </button>
@@ -9692,6 +9704,11 @@ function SellerAbonoModal({
       </div>
     </div>
   );
+}
+
+/** `crypto.randomUUID` no existe en iOS 14, que sigue en el browserslist. */
+function newAbonoRequestId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 function DetailLine({ label, value, tone }: { label: string; value: string | number; tone?: "mint" | "rust" | "ink" }) {
