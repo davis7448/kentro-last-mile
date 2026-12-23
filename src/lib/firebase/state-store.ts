@@ -1029,6 +1029,22 @@ export async function fetchWalletEntriesByOrderIds(orderIds: string[]): Promise<
   return mergeById(...groups);
 }
 
+/** Pedidos por id, ESTRICTO: un id que no existe no vuelve, un lote que falla hace fallar la llamada. Con
+ *  ellos se decide cuanto se paga, y una perdida silenciosa bajaria la cifra sin aviso. Solo admin: la
+ *  consulta no lleva `sellerId` y un lote de pedidos ajenos tumba a cualquier otro rol (ver
+ *  `getDocumentsOneByOne`). */
+export async function fetchOrdersByIdsStrict(orderIds: string[]): Promise<Order[]> {
+  const client = requireClient();
+  const groups = await Promise.all(
+    chunkIds(orderIds).map((chunk) =>
+      getDocs(query(collection(client.db, "orders"), where(documentId(), "in", chunk))).then((snapshot) =>
+        snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as Order)
+      )
+    )
+  );
+  return mergeById(...groups).map(normalizeOrder);
+}
+
 /** Asientos por id. Un id que no existe simplemente no vuelve; un lote que falla, falla. */
 export async function fetchWalletEntriesByIds(entryIds: string[]): Promise<WalletEntry[]> {
   const client = requireClient();

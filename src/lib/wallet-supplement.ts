@@ -31,6 +31,33 @@ export function driverPendingOrderIds(live: readonly WalletEntry[]): string[] {
 }
 
 /**
+ * Pedidos de los asientos de TIENDA aun sin cortar que no estan en memoria. Liquidaciones los necesita para saber
+ * si un pedido contra entrega ya tiene el efectivo recibido: sin el pedido, sus costos de producto no salen en la
+ * fila del proveedor y el pedido no cuenta en "Bloqueado por COD". El estado los rescata por id con un tope por
+ * carga (`MAX_PINNED_ORDERS`), asi que la pagina pide aparte, sin tope, los que se quedaron fuera.
+ *
+ * Solo `!settlementId`: un costo de producto ya liquidado con la tienda paso la compuerta de COD en ese corte y no
+ * necesita releer su pedido.
+ */
+export function missingSellerOrderIds(live: readonly WalletEntry[], orders: readonly { id: string }[]): string[] {
+  const known = new Set(orders.map((order) => order.id));
+  const ids = new Set<string>();
+  for (const entry of live) {
+    if (entry.ownerType !== "seller" || entry.settlementId || !entry.orderId) continue;
+    const orderId = String(entry.orderId);
+    if (!known.has(orderId)) ids.add(orderId);
+  }
+  return [...ids].sort();
+}
+
+/** Los pedidos del estado mas los leidos aparte. El del estado gana: llega en vivo y el leido es una foto. */
+export function mergeOrdersPreferringLive<T extends { id: string }>(live: readonly T[], extra: readonly T[]): T[] {
+  if (extra.length === 0) return live as T[];
+  const known = new Set(live.map((order) => order.id));
+  return [...live, ...extra.filter((order) => !known.has(order.id))];
+}
+
+/**
  * Lo que hay que leer para pintar unos cortes cerrados: todos los asientos de sus pedidos (de cualquier dueno),
  * y por id solo los asientos del corte que NO son de uno de esos pedidos (abonos, 4x1000, pagos). Los asientos
  * de un pedido se llaman `we-{orderId}-...`, asi que ya vienen con la lectura por pedido y pedirlos tambien por
