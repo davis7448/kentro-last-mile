@@ -8,15 +8,17 @@
  * sin `ready` (RF_04). La parte pura (como se unen y que se pide) vive en `@/lib/wallet-supplement`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { WalletEntry } from "@/lib/types";
+import type { Order, WalletEntry } from "@/lib/types";
 import type { SupplementStatus } from "@/lib/wallet-supplement";
 
-export type WalletSupplement = {
+export type Supplement<T> = {
   status: SupplementStatus;
-  entries: WalletEntry[];
+  entries: T[];
   error: string | null;
   retry: () => void;
 };
+
+export type WalletSupplement = Supplement<WalletEntry>;
 
 const READY_EMPTY: WalletSupplement = { status: "ready", entries: [], error: null, retry: () => undefined };
 
@@ -25,18 +27,18 @@ function messageOf(error: unknown, fallback: string) {
 }
 
 /**
- * Asientos agrupados por una clave (id de pedido o id de asiento) con cache: al ampliar la lista solo se piden
+ * Documentos agrupados por una clave (id de pedido o id de asiento) con cache: al ampliar la lista solo se piden
  * las claves nuevas. `refreshKey` vacia la cache (p. ej. cuando cambian los cortes).
  */
-function useKeyedEntries(
+function useKeyedEntries<T>(
   keys: readonly string[] | null,
   refreshKey: string,
-  load: (missing: string[]) => Promise<WalletEntry[]>,
-  keyOf: (entry: WalletEntry) => string | undefined
-): WalletSupplement {
+  load: (missing: string[]) => Promise<T[]>,
+  keyOf: (entry: T) => string | undefined
+): Supplement<T> {
   // Una "generacion" por refreshKey: su cache y lo que tiene en vuelo. Al cambiar la clave se descarta
   // entera, y una respuesta tardia de la generacion vieja no entra en la nueva.
-  const generation = useRef<{ refreshKey: string; cache: Map<string, WalletEntry[]>; inflight: Set<string> }>({
+  const generation = useRef<{ refreshKey: string; cache: Map<string, T[]>; inflight: Set<string> }>({
     refreshKey,
     cache: new Map(),
     inflight: new Set()
@@ -61,7 +63,7 @@ function useKeyedEntries(
     void load(missing)
       .then((entries) => {
         if (generation.current !== current) return;
-        const grouped = new Map<string, WalletEntry[]>(missing.map((key) => [key, []]));
+        const grouped = new Map<string, T[]>(missing.map((key) => [key, []]));
         for (const entry of entries) {
           const key = keyOf(entry);
           if (key && grouped.has(key)) grouped.get(key)!.push(entry);
@@ -84,7 +86,7 @@ function useKeyedEntries(
   }, []);
 
   return useMemo(() => {
-    if (!keyList) return READY_EMPTY;
+    if (!keyList) return READY_EMPTY as Supplement<T>;
     const { cache } = generation.current;
     const complete = keyList.every((key) => cache.has(key));
     return {
@@ -104,6 +106,14 @@ export function useEntriesByOrderIds(
   load: (orderIds: string[]) => Promise<WalletEntry[]>
 ): WalletSupplement {
   return useKeyedEntries(orderIds, refreshKey, load, (entry) => entry.orderId);
+}
+
+/**
+ * Pedidos por id. Un id inexistente cuenta como leido (vacio), no como pendiente. La cache no se vacia: lo que
+ * se usa de estos pedidos (forma de pago, si se entrego) no cambia una vez cerrados, y releerlos cuesta.
+ */
+export function useOrdersByIds(orderIds: readonly string[] | null, load: (orderIds: string[]) => Promise<Order[]>): Supplement<Order> {
+  return useKeyedEntries(orderIds, "orders", load, (order) => order.id);
 }
 
 /** Asientos por id. Un id inexistente cuenta como leido (vacio), no como pendiente. */

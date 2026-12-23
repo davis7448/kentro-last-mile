@@ -259,7 +259,8 @@ describe("spec 018 · T14 · hallazgos de la revision adversarial (ronda 1)", ()
     expect(/keepSellerIds\.has\(row\.id\)/.test(app)).toBe(true);
     // Spec 023: la wallet relacionada ya no es `state.wallet` (el libro entero) sino `relatedWallet` (lo vivo mas
     // los asientos de esos pedidos). Lo que esta guarda protege es que se pase `keepSellerIds`.
-    expect(/buildLiquidationRows\(state, selectedSellerEntries, (state\.wallet|relatedWallet), audits, \w+\)/.test(app)).toBe(true);
+    // Las filas se arman con `pageState` (el estado con los pedidos que el tope de rescate dejo fuera).
+    expect(/buildLiquidationRows\((state|pageState), selectedSellerEntries, (state\.wallet|relatedWallet), audits, \w+\)/.test(app)).toBe(true);
   });
 
   it("R1-RF_22-1: la API para tiendas no devuelve cifra con asientos ilegibles", () => {
