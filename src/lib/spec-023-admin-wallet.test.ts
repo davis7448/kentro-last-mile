@@ -256,7 +256,8 @@ describe("023/RF_04 — sin todo lo pedido no hay cifra", () => {
   it("Liquidaciones no pinta 'Por pagar' si hay asientos de tienda sin marca de liquidacion", () => {
     const app = readFileSync("src/components/operations-app.tsx", "utf8");
     expect(source).toMatch(/export async function countSellerEntriesWithoutSettlementFlags\(/);
-    expect(app).toMatch(/combineStatus\(supplierPending\.status, relatedSupplement\.status, flagCheck\.status\)/);
+    // El cuarto argumento (si lo hay) es la espera de los saldos de tienda del servidor.
+    expect(app).toMatch(/combineStatus\(supplierPending\.status, relatedSupplement\.status, flagCheck\.status[,)]/);
   });
 
   it("si cae el listener de la wallet, el parte de carga lo dice", () => {

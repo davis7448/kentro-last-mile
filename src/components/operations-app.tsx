@@ -63,6 +63,8 @@ import { canUseFirestoreStore, countSellerEntriesWithoutSettlementFlags, fetchOr
 import type { FirestoreStateControls, PinOrdersResult } from "@/lib/firebase/state-store";
 import { useEntriesByIds, useEntriesByOrderIds, useWalletRead, useWalletSubscription } from "./use-wallet-supplement";
 import { combineStatus, driverPendingOrderIds, mergePreferringLive, orderIdsOfEntries, settlementSupplementIds, settlementsSignature } from "@/lib/wallet-supplement";
+import { selectionStillOpen, sellerIdsWithOpenEntries, serverBalanceFailureMessage, serverBalancesRefreshKey, serverBalancesStatus } from "@/lib/server-seller-balances";
+import { useServerSellerBalances } from "./use-server-seller-balances";
 import { CONFIRM_ORDER_TOTAL_COP, MAX_ORDER_TOTAL_COP, checkOrderTotalCop, formatAmountCop, needsAmountConfirmation } from "@/lib/order-amount";
 import { NO_AMOUNT_LABEL, UNAVAILABLE_ORDER_LABEL, buildDriverSettlementDetailGroups, settlementDetailNotice, settlementStatusLabel, buildDriverSettlementExportRows, driverSettlementExportColumns, flattenDriverSettlementDetail, formatDetailCop } from "@/lib/driver-settlement-export";
 import type { DriverSettlementDetailGroup } from "@/lib/driver-settlement-export";
@@ -7838,6 +7840,8 @@ type LiquidationRow = {
   status: "pendiente" | "conciliada";
   /** Spec 018: el saldo de la tienda con la regla unica (solo filas de tienda). */
   sellerBalance?: SellerBalance;
+  /** El servidor no pudo calcular el saldo de esta tienda: la fila sale sin asientos y dice por que. */
+  sellerBalanceError?: string;
 };
 
 type LiquidationOrderAudit = {
@@ -8438,6 +8442,19 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
   const liveWallet = useMemo(() => mergePreferringLive(state.wallet, supplierPending.entries), [state.wallet, supplierPending.entries]);
   // Solo para sumas POR PEDIDO de las filas de domiciliario: lo pendiente sale de `liveWallet`.
   const relatedWallet = useMemo(() => mergePreferringLive(liveWallet, relatedSupplement.entries), [liveWallet, relatedSupplement.entries]);
+  // El saldo de cada tienda sale del servidor (ver `@/lib/server-seller-balances`): calcularlo aqui dependia
+  // de tener en memoria todos los pedidos con plata sin cortar, y el rescate por id tiene tope. En modo
+  // local el estado trae todo y se sigue calculando aqui.
+  const serverSellerIds = useMemo(() => (remoteWallet ? sellerIdsWithOpenEntries(liveWallet) : null), [remoteWallet, liveWallet]);
+  const serverBalancesKey = useMemo(() => serverBalancesRefreshKey(settledSignature, liveWallet), [settledSignature, liveWallet]);
+  const { states: serverSellerBalances, refresh: refreshServerSellerBalances } = useServerSellerBalances(serverSellerIds, serverBalancesKey, loadSellerBalanceForAdmin);
+  const serverBalancesState = serverSellerIds ? serverBalancesStatus(serverSellerIds, serverSellerBalances) : "ready";
+  // La consulta mas vieja de las que se estan mostrando: lo que el admin ve puede no traer lo entregado despues.
+  const serverBalancesComputedAt = useMemo(() => {
+    const times = [...serverSellerBalances.values()].flatMap((entry) => (entry.status === "ready" ? [entry.computedAt] : []));
+    if (times.length === 0) return "";
+    return new Date(times.sort()[0]).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" });
+  }, [serverSellerBalances]);
   // Un asiento sin `settlementId` no entra en la suscripcion de lo sin liquidar: seria dinero pendiente que esta
   // pagina no ve. Se cuentan (unas decenas de lecturas) y, si hay alguno, no se pinta ninguna cifra.
   const flagCheck = useWalletRead(remoteWallet ? `flags|${settledSignature}` : null, async () => {
@@ -8447,7 +8464,8 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
     }
     return [];
   });
-  const payableStatus = walletLive ? combineStatus(supplierPending.status, relatedSupplement.status, flagCheck.status) : "failed";
+  // Una tienda que falla no tapa las demas (su fila lo dice); solo se espera a que todas contesten.
+  const payableStatus = walletLive ? combineStatus(supplierPending.status, relatedSupplement.status, flagCheck.status, serverBalancesState === "loading" ? "loading" : "ready") : "failed";
   const payableError = !walletLive
     ? "Se perdio la conexion con los movimientos sin liquidar."
     : flagCheck.error ?? supplierPending.error ?? relatedSupplement.error;
@@ -8455,6 +8473,7 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
     supplierPending.retry();
     relatedSupplement.retry();
     flagCheck.retry();
+    refreshServerSellerBalances();
   };
   const payableReady = payableStatus === "ready";
 
@@ -8512,23 +8531,46 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
     // Spec 018 RF_01/RF_20: cada tienda con la MISMA regla que su pantalla, la solicitud y el corte.
     // La fila se construye con los asientos que el corte cerraria (pedidos completos, sin pasar del
     // disponible), asi lo que el admin ve es exactamente lo que se corta.
+    //
+    // Con Firebase, el saldo y los asientos a cortar son los que calcula el servidor, que lee cada pedido por id
+    // sin tope; con el calculo local, una tienda con un solo pedido fuera de memoria salia en $0. La seleccion
+    // del servidor ya paso la compuerta de COD, asi que no se vuelve a filtrar con `isSellerEntryEligible`
+    // local: con un pedido fuera de memoria esa compuerta lo daria por no elegible.
     const balanceNow = new Date().toISOString();
-    const sellerBalances = new Map(state.sellers.map((seller) => [seller.id, sellerBalanceFromState({ ...state, wallet: liveWallet }, seller.id, balanceNow)]));
-    const selectedEntryIds = new Set(
-      [...sellerBalances.values()].flatMap((balance) => (balance.unreadableEntryIds.length > 0 ? [] : balance.selection.entryIds))
-    );
-    const selectedSellerEntries = eligiblePendingSellerEntries.filter((entry) => selectedEntryIds.has(entry.id));
+    const sellerBalances = new Map<string, SellerBalance>();
+    const sellerBalanceErrors = new Map<string, string>();
+    const selectedEntryIds = new Set<string>();
+    for (const seller of state.sellers) {
+      if (!serverSellerIds) {
+        const balance = sellerBalanceFromState({ ...state, wallet: liveWallet }, seller.id, balanceNow);
+        sellerBalances.set(seller.id, balance);
+        if (balance.unreadableEntryIds.length === 0) for (const entryId of balance.selection.entryIds) selectedEntryIds.add(entryId);
+        continue;
+      }
+      const serverState = serverSellerBalances.get(seller.id);
+      if (serverState?.status === "ready") {
+        sellerBalances.set(seller.id, serverState.balance);
+        for (const entryId of selectionStillOpen(serverState.balance, liveWallet)) selectedEntryIds.add(entryId);
+      } else if (serverState?.status === "failed") {
+        sellerBalanceErrors.set(seller.id, serverBalanceFailureMessage(serverState.message));
+      }
+    }
+    const selectedSellerEntries = serverSellerIds
+      ? pendingEntries.filter((entry) => entry.ownerType === "seller" && selectedEntryIds.has(entry.id))
+      : eligiblePendingSellerEntries.filter((entry) => selectedEntryIds.has(entry.id));
 
     const driverLiquidationRows = buildLiquidationRows(state, pendingEntries.filter((entry) => entry.ownerType === "driver"), relatedWallet, audits).filter((row) => row.role === "driver");
-    const sellersWithSomethingPending = new Set(
-      [...sellerBalances].filter(([, balance]) => balance.heldCop !== 0 || balance.codPendingCop !== 0 || balance.unreadableEntryIds.length > 0).map(([sellerId]) => sellerId)
-    );
+    const sellersWithSomethingPending = new Set([
+      ...[...sellerBalances].filter(([, balance]) => balance.heldCop !== 0 || balance.codPendingCop !== 0 || balance.unreadableEntryIds.length > 0).map(([sellerId]) => sellerId),
+      ...sellerBalanceErrors.keys()
+    ]);
     const sellerLiquidationRows = buildLiquidationRows(state, selectedSellerEntries, relatedWallet, audits, sellersWithSomethingPending)
       .filter((row) => row.role === "seller")
       .map((row) => {
         const balance = sellerBalances.get(row.id);
-        const withheld = balance ? balance.heldCop !== 0 || balance.codPendingCop !== 0 || balance.unreadableEntryIds.length > 0 : false;
-        return { ...row, sellerBalance: balance, status: withheld ? ("pendiente" as const) : row.status };
+        const balanceError = sellerBalanceErrors.get(row.id);
+        const withheld = balanceError !== undefined || (balance ? balance.heldCop !== 0 || balance.codPendingCop !== 0 || balance.unreadableEntryIds.length > 0 : false);
+        return { ...row, sellerBalance: balance, sellerBalanceError: balanceError, status: withheld ? ("pendiente" as const) : row.status };
       });
     const pendingSellerOrderIds = new Set(pendingEntries.filter((entry) => entry.ownerType === "seller").map((entry) => entry.orderId).filter(Boolean) as string[]);
 
@@ -8551,7 +8593,7 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
     // y cada recalculo cuesta ~169 ms medidos. Con el ledger completo cargado eso encadenaba
     // recalculos hasta congelar la pestana.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveWallet, relatedWallet, state.orders, state.sellers, state.drivers, state.settlements, state.suppliers, state.communities, state.shopifyStores, state.zones, state.settings]);
+  }, [liveWallet, relatedWallet, serverSellerIds, serverSellerBalances, state.orders, state.sellers, state.drivers, state.settlements, state.suppliers, state.communities, state.shopifyStores, state.zones, state.settings]);
 
   // El rango de fechas SOLO alimenta el resumen del periodo; no toca lo pendiente.
   //
@@ -8642,6 +8684,10 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
     // domiciliario o saldo incompleto) no tiene nada que cortar. Enviar la lista vacia hacia que el
     // servidor tomara la tienda entera y el corte quedara marcado como pagado sin transferencia.
     if (row.role === "seller" && row.walletEntryIds.length === 0) {
+      if (row.sellerBalanceError) {
+        setError(`No hay nada que cortar para ${row.name}. ${row.sellerBalanceError}`);
+        return;
+      }
       setError(row.sellerBalance ? `No hay nada que cortar para ${row.name}. ${payoutRejectionMessage(row.sellerBalance)}` : `No hay nada que cortar para ${row.name}.`);
       return;
     }
@@ -8968,6 +9014,14 @@ function LiquidationsPage({ state, setState, uid, walletLive = true }: { state: 
           </CollapsiblePanel>
           {payableReady && <>
           <Metric icon={<CreditCard size={20} />} label="Saldo a pagar domiciliarios" value={formatCop(totalDriverReceivable)} />
+          {serverSellerIds && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-60">
+              <p>Saldo de tiendas calculado en el servidor{serverBalancesComputedAt ? ` a las ${serverBalancesComputedAt}` : ""}. Las entregas nuevas entran al actualizar.</p>
+              <button className="focus-ring rounded-full border border-white/10 px-3 py-1 font-semibold hover:bg-field" type="button" onClick={refreshServerSellerBalances}>
+                Actualizar saldos
+              </button>
+            </div>
+          )}
           <LiquidationTable
             title="Tiendas disponibles para pagar"
             rows={sellerRows}
@@ -9751,6 +9805,11 @@ function SellerAbonoTable({ rows, totalCop, gmfCop }: { rows: SellerAbonoRow[]; 
  * Spec 018 RF_20: lo que queda fuera del disponible y por que. Mismas cifras que ve la tienda.
  * RF_22: con asientos que no se pueden atribuir, no se muestra una cifra parcial.
  */
+/** Saldo de una tienda calculado en el servidor, para "Por pagar" del admin. Funcion de modulo: estable entre renders. */
+function loadSellerBalanceForAdmin(sellerId: string): Promise<SellerBalance> {
+  return getFirebaseSellerBalance({ sellerId });
+}
+
 /** Spec 018: el saldo de una tienda desde el estado del navegador (admin), con la regla unica. */
 function sellerBalanceFromState(state: AppState, sellerId: string, now: string): SellerBalance {
   return computeSellerBalance(
@@ -9821,6 +9880,7 @@ function LiquidationRowDetail({ row }: { row: LiquidationRow }) {
             {row.abonoCop > 0 && <DetailLine label="Abonos ya pagados" value={formatCop(row.abonoCop)} tone="rust" />}
             {row.abonoGmfCop > 0 && <DetailLine label="4x1000 de abonos" value={formatCop(row.abonoGmfCop)} tone="rust" />}
             <DetailLine label="A pagar a tienda" value={formatCop(row.receivableCop)} tone="mint" />
+            {row.sellerBalanceError && <p className="mt-2 rounded-2xl bg-rust/10 px-2 py-1.5 text-xs font-semibold text-rust">{row.sellerBalanceError}</p>}
             {row.sellerBalance && <SellerBalanceBreakdown balance={row.sellerBalance} />}
           </div>
         )}
