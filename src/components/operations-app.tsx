@@ -91,7 +91,7 @@ import { NO_SUPPLIER, groupBatchBySupplier, ordersForSupplier, packageUnits, spl
 import { adminPrintableOrderStatuses, canPrintAdminLabel, canPrintAdminWarehouseLabel, canPrintSellerLabel, pickupLabelBlockReason, shouldShowUnprintedLabelBadge } from "@/lib/order-labels";
 import { buildOrderExportRows, downloadOrdersXlsx, downloadRowsXlsx, downloadWalletXlsx, orderExportColumns } from "@/lib/order-export";
 import { orderAddressLines } from "@/lib/order-address-lines";
-import { buildMissingProductCostEntries, buildUnassociatedProductRows } from "@/lib/product-catalog";
+import { buildMissingProductCostEntries, buildUnassociatedProductRows, productFormError } from "@/lib/product-catalog";
 import { getSellerShopifyConnection, normalizeShopifyDomain } from "@/lib/shopify/connection";
 import { StoreWebhookFilterCard } from "@/components/store-webhook-filter-card";
 import { describeFilter, effectiveFilter, hasWebhookConnection, recentFilterDiscards } from "../../functions/src/store-webhook-filter";
@@ -7079,7 +7079,8 @@ function SupplierProductAdminPanel({ state, setState }: { state: AppState; setSt
   const [supplierName, setSupplierName] = useState("");
   const [supplierPhone, setSupplierPhone] = useState("");
   const [sellerId, setSellerId] = useState(state.sellers[0]?.id ?? "");
-  const [supplierId, setSupplierId] = useState(state.suppliers[0]?.id ?? "");
+  // Sin proveedor por defecto: se elige siempre a mano (ver productFormError).
+  const [supplierId, setSupplierId] = useState("");
   const [productName, setProductName] = useState("");
   const [sku, setSku] = useState("");
   const [cost, setCost] = useState("");
@@ -7091,8 +7092,7 @@ function SupplierProductAdminPanel({ state, setState }: { state: AppState; setSt
 
   useEffect(() => {
     if (!sellerId && state.sellers[0]) setSellerId(state.sellers[0].id);
-    if (!supplierId && state.suppliers[0]) setSupplierId(state.suppliers[0].id);
-  }, [sellerId, supplierId, state.sellers, state.suppliers]);
+  }, [sellerId, state.sellers]);
 
   const saveSupplier = () => {
     if (!supplierName.trim()) {
@@ -7127,6 +7127,7 @@ function SupplierProductAdminPanel({ state, setState }: { state: AppState; setSt
 
   const resetProduct = () => {
     setEditingProductId(null);
+    setSupplierId("");
     setProductName("");
     setSku("");
     setCost("");
@@ -7145,8 +7146,9 @@ function SupplierProductAdminPanel({ state, setState }: { state: AppState; setSt
   };
 
   const saveProduct = () => {
-    if (!sellerId || !supplierId || !productName.trim()) {
-      setMessage("Selecciona tienda, proveedor y nombre de producto.");
+    const formError = productFormError({ sellerId, supplierId, productName, supplierIds: state.suppliers.map((supplier) => supplier.id) });
+    if (formError) {
+      setMessage(formError);
       return;
     }
     const now = new Date().toISOString();
@@ -7230,6 +7232,7 @@ function SupplierProductAdminPanel({ state, setState }: { state: AppState; setSt
               <button className="focus-ring rounded-full bg-acid px-3 py-2 text-xs font-semibold text-deep" type="button" onClick={() => {
                 setEditingProductId(null);
                 setSellerId(row.sellerId);
+                setSupplierId("");
                 setProductName(row.productName);
                 setSku(row.sku ?? "");
                 setCost("");

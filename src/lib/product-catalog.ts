@@ -115,3 +115,19 @@ export function buildMissingProductCostEntries(state: AppState, product: Product
   }
   return entries;
 }
+
+/**
+ * Lo que falta para guardar una ficha del catalogo, o null si se puede guardar.
+ *
+ * El proveedor NO tiene valor por defecto: el formulario arrancaba con el primero de la lista (DANDA, el
+ * id mas bajo) y lo volvia a poner si se vaciaba, asi que productos de ADMA quedaron a nombre de DANDA y
+ * DANDA cobro como proveedor costos que no eran suyos (15 fichas y $409.298, corregidos el 2026-12-24).
+ * Por eso se exige un proveedor elegido y que exista: uno borrado o de otra carga tampoco vale.
+ */
+export function productFormError(input: { sellerId: string; supplierId: string; productName: string; supplierIds: readonly string[] }): string | null {
+  if (!input.sellerId) return "Selecciona la tienda del producto.";
+  if (!input.supplierId) return "Elige el proveedor del producto: no hay uno por defecto.";
+  if (!input.supplierIds.includes(input.supplierId)) return "El proveedor elegido ya no existe. Elige otro.";
+  if (!input.productName.trim()) return "Escribe el nombre del producto.";
+  return null;
+}
