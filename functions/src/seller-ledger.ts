@@ -249,6 +249,40 @@ export function isSellerEntryEligible(entry: WalletEntryDoc, ordersById: Map<str
 }
 
 /**
+ * Asiento de cruce de un proveedor: un costo de producto SIN pedido que ya se corto con la tienda y
+ * aun no con el proveedor. Ejemplo real: `we-cruce-fletes-...` (+$48.000, ADMA COMPANY, ago-2026),
+ * fletes que la tienda no pago en efectivo porque se descontaron de lo que se le debe al proveedor.
+ *
+ * `isSellerEntryEligible` lo rechaza por no tener pedido, asi que el corte de proveedor nunca lo
+ * restaba y la pantalla si: el corte pagaba de mas exactamente ese cruce. Que ya este cortado con la
+ * tienda es la garantia de que el cruce se aplico del lado de la tienda; sin ese corte no se resta.
+ */
+export function isSupplierOffsetEntry(entry: WalletEntryDoc): boolean {
+  return entry.type === "product_cost" && !entry.orderId && Boolean(entry.settlementId) && !entry.supplierSettlementId;
+}
+
+/**
+ * Elegibilidad para el corte de PROVEEDOR: la misma compuerta de efectivo recibido que la tienda
+ * (los costos de pedidos cuyo efectivo no ha llegado siguen fuera), mas los cruces ya cortados con
+ * la tienda. Al entrar en el corte quedan marcados con `supplierSettlementId` y no se restan otra vez.
+ */
+export function isSupplierEntryEligible(entry: WalletEntryDoc, ordersById: Map<string, OrderDoc>, codReceived: Set<string>) {
+  return isSupplierOffsetEntry(entry) || isSellerEntryEligible(entry, ordersById, codReceived);
+}
+
+/**
+ * Lo que se le giraria al proveedor por estos asientos, SIN recortar a cero: los costos son
+ * negativos y los cruces positivos. Si da negativo, los cruces superan lo habilitado y el corte no
+ * se crea (se pagaria 0 y se consumiria un cruce que no se ha descontado de nada).
+ */
+export function supplierCutGrossCop(entries: WalletEntryDoc[]): number {
+  const sum = entries
+    .filter((entry) => entry.ownerType === "seller" && entry.type === "product_cost")
+    .reduce((total, entry) => total + Number(entry.amountCop || 0), 0);
+  return sum === 0 ? 0 : -sum;
+}
+
+/**
  * Un corte con rango ABIERTO (startDate/endDate vacios) se lleva todo lo pendiente de la cuenta.
  * Un corte es el total de lo que se debe, no lo que se debe dentro de una ventana; acotarlo por
  * fecha dejaba fuera lo mas antiguo, que es justo lo que lleva mas tiempo sin pagarse. Se
