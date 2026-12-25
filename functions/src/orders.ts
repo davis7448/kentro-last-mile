@@ -16,7 +16,7 @@ import { gmfForPayout } from "./gmf";
 import { pickupLabelBlockMessage } from "./pickup-label-gate";
 import { buildDriverSettlementFields, driverCorteOrderIdsAtCreation, type DriverLedgerContext, refreshFrozenReceipts } from "./driver-cash-ledger";
 import { assertNoCrossedRecalc, CrossedRecalcError, loadDeliveredBy, loadDriverLedgerContext, MissingBaselineError, recalculateDriverSettlement } from "./driver-ledger-io";
-import { buildCodReceivedSet, codEntriesByOrder, isSellerEntryEligible, isWithinSettlementRange, type WalletEntryDoc as LedgerEntryDoc } from "./seller-ledger";
+import { buildCodReceivedSet, codEntriesByOrder, isSellerEntryEligible, isSupplierEntryEligible, isWithinSettlementRange, supplierCutGrossCop, type WalletEntryDoc as LedgerEntryDoc } from "./seller-ledger";
 import { computeSellerBalance, payoutRejectionMessage, selectSettlementEntries } from "./seller-balance";
 import { loadSellerBalanceInput } from "./seller-balance-api";
 import {
@@ -1382,7 +1382,9 @@ export const createSettlement = onCall(async (request) => {
     const codReceivedOrderIds = buildCodReceivedSet(driverSettlementsSnap.docs.map((doc) => doc.data()), codByOrder);
 
     const ordersById = new Map(orderSnaps.filter((snap) => snap.exists).map((snap) => [snap.id, snap.data() as SettlementOrderDoc]));
-    candidateDocs = unsettledEntryDocs.filter((entry) => isSellerEntryEligible(entry.data() ?? {}, ordersById, codReceivedOrderIds));
+    // El proveedor ademas resta sus cruces ya cortados con la tienda (seller-ledger.ts, isSupplierOffsetEntry).
+    const isEligible = input.kind === "supplier" ? isSupplierEntryEligible : isSellerEntryEligible;
+    candidateDocs = unsettledEntryDocs.filter((entry) => isEligible(entry.data() ?? {}, ordersById, codReceivedOrderIds));
 
     // Spec 018 RF_12-RF_15, RF_23, RF_24: en tienda se liquidan pedidos COMPLETOS sin pasar del
     // disponible. El saldo es el de la tienda entera aunque el corte tenga rango o seleccion: lo
@@ -1451,6 +1453,14 @@ export const createSettlement = onCall(async (request) => {
 
     if (entries.length === 0 && input.kind !== "driver") {
       throw new HttpsError("failed-precondition", "The wallet movements were already settled.");
+    }
+    // Un cruce mayor que los costos habilitados dejaria el corte en negativo: se pagaria 0 y el cruce
+    // quedaria consumido sin haberse descontado de nada. Se decide con los asientos releidos aqui.
+    if (input.kind === "supplier" && supplierCutGrossCop(entries) < 0) {
+      throw new HttpsError(
+        "failed-precondition",
+        `No se crea el corte: los cruces de este proveedor superan en ${-supplierCutGrossCop(entries)} los costos habilitados para pagar. Espera a que se reciba el efectivo de mas pedidos.`
+      );
     }
 
     // Spec 038: un corte de domiciliario se calcula con la regla unica (driver-cash-ledger.ts). Necesita
