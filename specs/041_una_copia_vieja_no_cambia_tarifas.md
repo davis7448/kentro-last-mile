@@ -1,7 +1,8 @@
 # Spec 041 — Una copia vieja de la app no cambia tarifas
 
-Estado: **borrador**, pendiente de aprobacion del responsable. El codigo esta en la rama
-`fix/ajustes-de-fabrica`, sin publicar ni fusionar.
+- **Estado:** aprobada
+- **Aprobada por:** el responsable, 2026-12-29 («apruebo la spec 041 y quiero que unas la solicitud 30 a main»).
+- **Publicada:** 2026-12-29, hora de Colombia: hosting a las 4:11 y reglas de Firestore a las 4:12.
 
 ## 1. Contexto
 
