@@ -35,7 +35,10 @@ export type AutosaveBaseline = Pick<AppState, AutosavedCollection | "settings">;
 export type AutosavePlan = {
   /** Solo los campos de `settings` que cambiaron. `null` si no hay que tocar `settings/global`. */
   settings: Partial<AppState["settings"]> | null;
-  /** Por coleccion, solo las entidades nuevas o cambiadas. Las colecciones sin cambios no aparecen. */
+  /**
+   * Por coleccion, solo las entidades nuevas o cambiadas: las nuevas enteras y las cambiadas con su `id` y los
+   * campos que cambiaron (spec 041). Las colecciones sin cambios no aparecen.
+   */
   entities: Array<{ collection: AutosavedCollection; items: Array<{ id: string }> }>;
   /** Total de escrituras del lote (para el tope de 500 de `writeBatch`). */
   writeCount: number;
@@ -50,6 +53,19 @@ function sameValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * Spec 041: los campos de `current` que difieren de `previous`. Se guarda solo eso porque zonas y tiendas se
+ * leen una vez al entrar y no se siguen en vivo: escribir la ficha entera devolvia, junto con lo editado, las
+ * tarifas (o la comunidad) que esa pestana tenia en memoria, pisando lo que otra sesion hubiera cambiado.
+ * Un campo ausente en `current` no se borra: el guardado nunca borro.
+ */
+export function changedFields<T extends object>(previous: Partial<T>, current: T): Partial<T> {
+  const before = previous as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.entries(current).filter(([key, value]) => value !== undefined && !sameValue(value, before[key]))
+  ) as Partial<T>;
 }
 
 export function planAutosave(baseline: AutosaveBaseline | null, state: AutosaveBaseline): AutosavePlan {
@@ -75,10 +91,15 @@ export function planAutosave(baseline: AutosaveBaseline | null, state: AutosaveB
     const before = baseline[collection] as Array<{ id: string }> | undefined;
     if (now === before) continue;
     const previousById = new Map((before ?? []).map((item) => [item.id, item]));
-    // Por referencia, entidad a entidad. Al editar una zona, el resto conserva su referencia, asi que solo
-    // se escribe esa: antes se reescribian todas con lo que el navegador tuviera en memoria, que puede ser
-    // anterior a un cambio hecho desde otra sesion.
-    const items = now.filter((item) => previousById.get(item.id) !== item);
+    // Por referencia, entidad a entidad: al editar una zona el resto conserva su referencia y no se escribe. De
+    // la que cambio van solo sus campos cambiados (spec 041).
+    const items = now.flatMap((item) => {
+      const old = previousById.get(item.id);
+      if (old === item) return [];
+      if (!old) return [item];
+      const changed = changedFields(old, item);
+      return Object.keys(changed).length > 0 ? [{ ...changed, id: item.id }] : [];
+    });
     if (items.length > 0) entities.push({ collection, items });
   }
 

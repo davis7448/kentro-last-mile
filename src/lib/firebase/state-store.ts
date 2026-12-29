@@ -24,7 +24,7 @@ import {
 import { selectUnsettledWalletEntries } from "@/lib/finance";
 import { mergeCommunitySellers, type LoadIssue, type LoadReport } from "../load-status";
 import { emptyState } from "@/lib/seed";
-import { AUTOSAVED_COLLECTIONS, planAutosave, type AutosaveBaseline } from "@/lib/autosave-plan";
+import { AUTOSAVED_COLLECTIONS, changedFields, planAutosave, type AutosaveBaseline } from "@/lib/autosave-plan";
 import type { AppState, AuditEvent, CashSnapshot, City, Community, Driver, InventoryItem, Messenger, Order, PickupBatch, PayoutRequest, ProductCatalogItem, Role, Seller, Settlement, ShopifyInstallRequest, ShopifyStore, ShopifySyncIssue, StoreWebhookConfig, Supplier, WalletEntry, Zone } from "@/lib/types";
 import { getFirebaseClient } from "./client";
 import { READ_CHUNK_SIZE, readEachById } from "@/lib/read-each-by-id";
@@ -461,10 +461,21 @@ export async function saveFirestoreProductCatalogItem(item: ProductCatalogItem):
   await setDoc(doc(client.db, "productCatalog", item.id), sanitizeFirestoreValue(item), { merge: true });
 }
 
-export async function saveFirestoreZone(zone: Zone): Promise<void> {
+/**
+ * Quien guarda una zona y cuando, con la hora del servidor (spec 041). Las reglas lo exigen: una copia vieja de
+ * la app no lo manda, asi que ya no puede devolver las tarifas de zona que tuviera en memoria.
+ */
+function zoneStamp(uid: string | undefined) {
+  return { savedBy: uid ?? "", savedAt: serverTimestamp() };
+}
+
+/** `previous` es la zona tal como la tenia la pantalla: solo viaja lo que cambio (spec 041). Sin ella, es nueva. */
+export async function saveFirestoreZone(zone: Zone, previous?: Zone): Promise<void> {
   const client = getFirebaseClient();
   if (!client) return;
-  await setDoc(doc(client.db, "zones", zone.id), zone, { merge: true });
+  const changes = previous ? changedFields(previous, zone) : zone;
+  if (Object.keys(changes).length === 0) return;
+  await setDoc(doc(client.db, "zones", zone.id), { ...sanitizeFirestoreValue(changes), id: zone.id, ...zoneStamp(client.auth.currentUser?.uid) }, { merge: true });
 }
 
 export async function saveFirestoreShopifyInstallRequest(request: ShopifyInstallRequest): Promise<void> {
@@ -1316,7 +1327,8 @@ function writeEntities<T extends { id: string }>(
   if (!client) return;
   for (const entity of entities) {
     const payload = collectionName === "orders" ? { ...entity, driverId: (entity as unknown as Order).driverId ?? null, messengerId: (entity as unknown as Order).messengerId ?? null } : entity;
-    batch.set(doc(client.db, collectionName, entity.id), sanitizeFirestoreValue(payload), { merge: true });
+    const stamp = collectionName === "zones" ? zoneStamp(client.auth.currentUser?.uid) : {};
+    batch.set(doc(client.db, collectionName, entity.id), { ...sanitizeFirestoreValue(payload), ...stamp }, { merge: true });
   }
 }
 
