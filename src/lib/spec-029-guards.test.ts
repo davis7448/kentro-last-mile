@@ -405,16 +405,14 @@ describe("T7 · reglas: historial e idempotencia cerrados, settings/storeApi fue
     });
   }
 
-  it('settings: un unico allow write con isAdmin() && settingId != "storeApi"; lectura sin cambios', () => {
+  // Spec 041: la excepcion de storeApi se extendio a todo settings; ningun navegador escribe ahi.
+  it("settings: un unico allow write, cerrado para todos (tambien storeApi); lectura sin cambios", () => {
     const block = matchBlock(rulesSource(), "settings");
     expect(block, "no hay bloque match /settings/{settingId}").not.toBeNull();
     expect(block).toMatch(/allow\s+read\s*:\s*if\s+signedIn\(\)\s*;/);
     const writes = block!.match(/allow\s+[^;:]*\b(?:write|create|update|delete)\b[^;]*;/g) ?? [];
     expect(writes, "reglas de escritura en settings").toHaveLength(1);
-    expect(writes[0]).toMatch(/^allow\s+write\s*:/);
-    expect(writes[0]).toContain("isAdmin()");
-    expect(writes[0]).toMatch(/settingId\s*!=\s*["']storeApi["']/);
-    expect(writes[0]).not.toMatch(/\|\|/);
+    expect(writes[0]).toMatch(/^allow\s+write\s*:\s*if\s+false\s*;$/);
   });
 
   it("ninguna fuente de src/ ni functions/src/ asocia un literal de fecha a historySince", () => {

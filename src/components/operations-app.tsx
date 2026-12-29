@@ -6787,7 +6787,7 @@ function ZonesTariffsPanel({ state, setState }: { state: AppState; setState: (st
     };
     setSaving(true);
     if (firebaseEnabled()) {
-      void saveFirestoreZone(zone)
+      void saveFirestoreZone(zone, existing)
         .then(commit)
         .catch(() => setMessage("No se pudo guardar la zona en Live. Intenta nuevamente."))
         .finally(() => setSaving(false));
@@ -6825,7 +6825,7 @@ function ZonesTariffsPanel({ state, setState }: { state: AppState; setState: (st
     };
     setSaving(true);
     if (firebaseEnabled()) {
-      void saveFirestoreZone(nextZone)
+      void saveFirestoreZone(nextZone, zone)
         .then(commit)
         .catch(() => setMessage("No se pudo guardar el estado de la zona en Live. Intenta nuevamente."))
         .finally(() => setSaving(false));

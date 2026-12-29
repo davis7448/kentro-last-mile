@@ -144,8 +144,11 @@ service cloud.firestore {
 
     match /settings/{settingId} {
       allow read: if signedIn();
-      // settings/storeApi lo escribe solo el Admin SDK (spec 029), ni siquiera el admin desde el cliente.
-      allow write: if isAdmin() && settingId != "storeApi";
+      // Solo el Admin SDK, ni siquiera el admin desde el navegador (spec 041). La app no tiene editor de
+      // settings/global, y una copia vieja abierta en un equipo lo rellenaba con las tarifas de fabrica: el
+      // 2026-11-11, con la spec 028 ya publicada, devolvio el pago del domiciliario de 8.000 a 9.000.
+      // Si algun dia hay editor, que guarde por callable y quede en auditEvents.
+      allow write: if false;
     }
 
     match /cities/{cityId} {
@@ -155,7 +158,12 @@ service cloud.firestore {
 
     match /zones/{zoneId} {
       allow read: if signedIn();
-      allow write: if isAdmin();
+      // Cada guardado dice quien y cuando (spec 041). Una copia vieja de la app no lo manda y reescribia las
+      // zonas enteras con las tarifas que tuviera en memoria: asi se le corta el paso.
+      allow create, update: if isAdmin()
+        && request.resource.data.savedBy == request.auth.uid
+        && request.resource.data.savedAt == request.time;
+      allow delete: if isAdmin();
     }
 
     match /sellers/{sellerId} {

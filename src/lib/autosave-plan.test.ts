@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTOSAVED_COLLECTIONS, planAutosave, type AutosaveBaseline } from "./autosave-plan";
+import { AUTOSAVED_COLLECTIONS, changedFields, planAutosave, type AutosaveBaseline } from "./autosave-plan";
 import { emptyState } from "./seed";
 
 /** Lo que tenia produccion el 2026-11-10: tres tarifas distintas de las de fabrica. */
@@ -80,7 +80,7 @@ describe("spec 028 — planAutosave", () => {
     const baseline = remote();
     const zones = baseline.zones.map((zone) => (zone.id === "zone-south" ? { ...zone, name: "Sur" } : zone));
     const plan = planAutosave(baseline, { ...baseline, zones });
-    expect(plan.entities).toEqual([{ collection: "zones", items: [{ ...baseline.zones[1], name: "Sur" }] }]);
+    expect(plan.entities).toEqual([{ collection: "zones", items: [{ id: "zone-south", name: "Sur" }] }]);
     expect(plan.writeCount).toBe(1);
   });
 
@@ -94,5 +94,42 @@ describe("spec 028 — planAutosave", () => {
   it("RF_06: una lista nueva con las mismas entidades no escribe nada", () => {
     const baseline = remote();
     expect(planAutosave(baseline, { ...baseline, zones: [...baseline.zones] }).writeCount).toBe(0);
+  });
+});
+
+describe("spec 041 — guardar solo lo que la persona cambio", () => {
+  type Row = Record<string, unknown> & { id: string };
+  /** El servidor aplica cada guardado con `merge`: un campo que no viaja se queda como estaba. */
+  const applyPlan = (server: Row[], items: Array<{ id: string }>) =>
+    server.map((row) => ({ ...row, ...(items.find((item) => item.id === row.id) ?? {}) }));
+  const zonesOf = (pay: number) => remote().zones.map((zone) => ({ ...zone, driverDeliveredPayCop: pay }));
+
+  it("RF_02: dos pestanas: la vieja edita el nombre y no devuelve la tarifa que otra ya cambio", () => {
+    // Las dos abrieron con 9.000. La nueva baja la zona sur a 8.000.
+    const opened = { ...remote(), zones: zonesOf(9000) };
+    let server = opened.zones as unknown as Row[];
+    const lowered = opened.zones.map((zone) => (zone.id === "zone-south" ? { ...zone, driverDeliveredPayCop: 8000 } : zone));
+    server = applyPlan(server, planAutosave(opened, { ...opened, zones: lowered }).entities[0].items);
+    // La vieja, que sigue viendo 9.000, solo cambia el nombre.
+    const renamed = opened.zones.map((zone) => (zone.id === "zone-south" ? { ...zone, name: "Sur nuevo" } : zone));
+    server = applyPlan(server, planAutosave(opened, { ...opened, zones: renamed }).entities[0].items);
+    expect(server.find((zone) => zone.id === "zone-south")).toMatchObject({ name: "Sur nuevo", driverDeliveredPayCop: 8000 });
+    expect(server.find((zone) => zone.id === "zone-north")).toMatchObject({ driverDeliveredPayCop: 9000 });
+  });
+
+  it("RF_02: editar el punto de recogida no devuelve la comunidad que tenia la tienda en esa pestana", () => {
+    const store = { id: "seller-1", name: "Tienda", communityId: "com-vieja", pickupAddress: "Calle 1" };
+    const baseline = { ...remote(), sellers: [store] } as unknown as AutosaveBaseline;
+    const state = { ...baseline, sellers: [{ ...store, pickupAddress: "Calle 2" }] } as unknown as AutosaveBaseline;
+    expect(planAutosave(baseline, state).entities).toEqual([{ collection: "sellers", items: [{ id: "seller-1", pickupAddress: "Calle 2" }] }]);
+  });
+
+  it("RF_02: rehacer una ficha con el mismo contenido no escribe nada", () => {
+    const baseline = remote();
+    expect(planAutosave(baseline, { ...baseline, zones: baseline.zones.map((zone) => ({ ...zone })) }).writeCount).toBe(0);
+  });
+
+  it("changedFields: ignora los campos ausentes y compara listas por contenido", () => {
+    expect(changedFields({ a: 1, b: [1, 2], c: "x" }, { a: 2, b: [1, 2], c: undefined as unknown as string })).toEqual({ a: 2 });
   });
 });
